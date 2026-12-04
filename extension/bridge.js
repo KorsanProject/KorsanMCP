@@ -1,0 +1,215 @@
+"use strict";
+
+// One WebSocket for four engines. Every RPC names its provider, and this file
+// dispatches to the matching self.*Engine. Loaded by service_worker.js with
+// importScripts(), so there is no bundler and no build step.
+(function (root) {
+  const DEFAULT_PORT = 8790;
+  const PORT_KEY = "korsanBridgePort";
+  const NAME = "korsan-mcp-bridge";
+
+  const ENGINES = {
+    claude: () => root.ClaudeEngine,
+    qwen: () => root.QwenEngine,
+    hark: () => root.HarkEngine,
+    googleai: () => root.GoogleAiEngine,
+  };
+
+  // Only the operations the MCP server actually calls.
+  const OPS = {
+    claude: ["ask", "status", "models", "stop", "unblock", "diagnostics", "probe"],
+    qwen: ["ask", "status", "models", "stop", "unblock", "diagnostics", "probe", "site", "chats", "pinnedChats", "library"],
+    hark: ["ask", "status", "stop"],
+    googleai: ["ask", "status", "stop", "fetchImage"],
+  };
+
+  let socket = null;
+  let retryTimer = null;
+  let retryCount = 0;
+  let heartbeat = null;
+  let lastError = null;
+  let url = "ws://127.0.0.1:" + DEFAULT_PORT + "/extension";
+
+  function send(payload) {
+    if (!socket || socket.readyState !== 1) return false;
+    try {
+      socket.send(JSON.stringify(payload));
+      return true;
+    } catch (err) {
+      lastError = String((err && err.message) || err);
+      return false;
+    }
+  }
+
+  async function setBadge(kind) {
+    try {
+      const color = kind === "ok" ? "#f59e0b" : kind === "error" ? "#ef4444" : "#9ca3af";
+      await chrome.action.setBadgeBackgroundColor({ color });
+      await chrome.action.setBadgeText({ text: kind === "ok" ? "K" : kind === "error" ? "!" : "" });
+    } catch {
+      // Badge is cosmetic.
+    }
+  }
+
+  async function loadUrl() {
+    try {
+      const stored = await chrome.storage.local.get(PORT_KEY);
+      const port = Number(stored[PORT_KEY]) || DEFAULT_PORT;
+      url = "ws://127.0.0.1:" + port + "/extension";
+    } catch {
+      // Keep the default.
+    }
+    return url;
+  }
+
+  function scheduleReconnect() {
+    if (retryTimer) return;
+    const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(retryCount, 5)));
+    retryCount += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connect().catch(() => {});
+    }, delay);
+  }
+
+  async function handleRpc(message) {
+    const id = message.id;
+    const provider = String(message.provider || "claude");
+    const op = String(message.op || "");
+    const args = message.args && typeof message.args === "object" ? message.args : {};
+    const reply = (payload) => send(Object.assign({ t: "rpc", id }, payload));
+    const fail = (text, code, extra) => reply({
+      ok: false,
+      error: Object.assign({ message: String(text || "engine failed"), code: code || "upstream" }, extra || {}),
+    });
+
+    const engineFn = ENGINES[provider];
+    if (!engineFn) return fail("Unknown provider: " + provider, "protocol");
+    const engine = engineFn();
+    if (!engine) return fail("The " + provider + " engine is not loaded in the extension.", "extension");
+    if (!OPS[provider].includes(op)) return fail("Unknown bridge op: " + provider + "." + op, "protocol");
+    const fn = engine[op];
+    if (typeof fn !== "function") return fail("The " + provider + " engine does not implement " + op + ".", "extension");
+
+    try {
+      const result = await fn.call(engine, args);
+      if (result && typeof result === "object" && result.ok === false) {
+        return fail(result.error || result.message || provider + " failed", result.code, {
+          detail: result.detail || undefined,
+          captchaUrl: result.captchaUrl || undefined,
+          recovered: result.recovered || undefined,
+        });
+      }
+      return reply({ ok: true, result });
+    } catch (err) {
+      return fail((err && err.message) || err, (err && err.code) || "upstream", {
+        detail: (err && err.detail) || undefined,
+      });
+    }
+  }
+
+  async function connect() {
+    if (socket && (socket.readyState === 0 || socket.readyState === 1)) return status();
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    await loadUrl();
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (err) {
+      lastError = String((err && err.message) || err);
+      scheduleReconnect();
+      return status();
+    }
+    socket = ws;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve(status());
+      };
+      ws.addEventListener("open", () => {
+        retryCount = 0;
+        lastError = null;
+        setBadge("ok");
+        send({
+          t: "hello",
+          name: NAME,
+          role: "extension",
+          version: chrome.runtime.getManifest().version,
+          providers: Object.keys(ENGINES),
+        });
+        if (heartbeat) clearInterval(heartbeat);
+        heartbeat = setInterval(() => send({ t: "ping" }), 20000);
+        finish();
+      });
+      ws.addEventListener("message", (event) => {
+        let message = null;
+        try { message = JSON.parse(String(event.data)); } catch { return; }
+        if (!message || typeof message !== "object") return;
+        if (message.t === "ping") {
+          send({ t: "pong" });
+          return;
+        }
+        if (message.t === "rpc") void handleRpc(message);
+      });
+      ws.addEventListener("close", () => {
+        if (socket === ws) socket = null;
+        if (heartbeat) clearInterval(heartbeat);
+        heartbeat = null;
+        setBadge("idle");
+        scheduleReconnect();
+        finish();
+      });
+      ws.addEventListener("error", () => {
+        lastError = "Could not reach the KorsanMCP bridge at " + url + ".";
+        if (socket === ws) socket = null;
+        setBadge("error");
+        finish();
+        // Some Chrome builds do not emit close after a failed connect.
+        scheduleReconnect();
+      });
+    });
+  }
+
+  function status() {
+    return {
+      connected: Boolean(socket && socket.readyState === 1),
+      readyState: socket ? socket.readyState : null,
+      url,
+      lastError,
+    };
+  }
+
+  // One call to get every engine's login/busy state, for the toolbar badge and
+  // for the MCP korsan_status tool.
+  async function providers() {
+    const out = {};
+    const names = Object.keys(ENGINES);
+    await Promise.all(names.map(async (name) => {
+      const engine = ENGINES[name]();
+      if (!engine || typeof engine.status !== "function") {
+        out[name] = { error: "engine not loaded" };
+        return;
+      }
+      try {
+        out[name] = await engine.status();
+      } catch (err) {
+        out[name] = { error: String((err && err.message) || err) };
+      }
+    }));
+    return out;
+  }
+
+  root.KorsanBridge = {
+    connect,
+    ensure: connect,
+    status,
+    providers,
+    port: DEFAULT_PORT,
+    portKey: PORT_KEY,
+  };
+})(typeof self !== "undefined" ? self : globalThis);

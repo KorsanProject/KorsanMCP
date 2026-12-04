@@ -1,0 +1,1038 @@
+#!/usr/bin/env node
+import crypto from "node:crypto";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+import { Bridge } from "./lib/bridge.mjs";
+import { readAttachments, readFiles, shapeAttachments } from "./lib/files.mjs";
+import { getThread, putThread, threadCount } from "./lib/threads.mjs";
+import { CONTRACT_NAMES, parseContract, repairMessage } from "../shared/contracts.mjs";
+import { agentTask, firstMessage, followUpMessage, webTask } from "../shared/prompt.mjs";
+import {
+  DEFAULTS,
+  EFFORTS,
+  LIMITS,
+  MODELS,
+  MODES,
+  PORT,
+  PROTOCOL_VERSION,
+  THINKING_MODES,
+  VERSION,
+} from "../shared/protocol.mjs";
+import {
+  FALLBACK_CODES,
+  HINTS,
+  NO_FALLBACK_CODES,
+  PROVIDER_INFO,
+} from "./lib/providers.mjs";
+
+const log = (message) => process.stderr.write("[korsan-mcp] " + message + "\n");
+const bridge = new Bridge({ port: PORT, log });
+let bridgeReady = false;
+let bridgeError = null;
+let bridgeReadyPromise = null;
+
+// start() binds the port and probes for an existing daemon, so a tool call that
+// arrives during that window must wait instead of reporting "no extension".
+async function ensureBridge() {
+  if (!bridgeReady && bridgeReadyPromise) await bridgeReadyPromise;
+  return bridgeReady;
+}
+
+class ToolError extends Error {
+  constructor(message, code, hint) {
+    super(message);
+    this.code = code || "protocol";
+    this.hint = hint || null;
+  }
+}
+
+function pick(value, allowed, fallback) {
+  return allowed.includes(value) ? value : fallback;
+}
+
+function clampTimeout(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return fallback;
+  return Math.min(LIMITS.maxTimeoutMs, Math.max(LIMITS.minTimeoutMs, Math.round(number)));
+}
+
+function newThreadId() {
+  return "kor-" + crypto.randomUUID().slice(0, 8);
+}
+
+function resolvePaths(paths, cwd) {
+  const list = Array.isArray(paths) ? paths : [];
+  if (!cwd) return list;
+  return list.map((item) => (path.isAbsolute(item) ? item : path.resolve(cwd, item)));
+}
+
+function providerModel(provider, result) {
+  return (result && result.model) || (PROVIDER_INFO[provider] && PROVIDER_INFO[provider].model) || provider;
+}
+
+async function askEngine(provider, payload, timeoutMs) {
+  if (!(await ensureBridge())) {
+    throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
+  }
+  try {
+    return await bridge.rpc(provider, "ask", payload, timeoutMs);
+  } catch (err) {
+    const wrapped = new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
+    if (err && err.captchaUrl) wrapped.captchaUrl = err.captchaUrl;
+    if (err && err.detail) wrapped.detail = err.detail;
+    throw wrapped;
+  }
+}
+
+function promptPayload(provider, { prompt, mode, webSearch, thread, timeoutMs, effort, thinking, runJs, attachments, research }) {
+  const payload = {
+    prompt,
+    mode: mode || "auto",
+    webSearch: webSearch !== false,
+    thread: thread || null,
+    timeoutMs,
+  };
+  if (provider === "claude") {
+    payload.effort = EFFORTS.includes(effort) ? effort : "";
+    payload.thinking = THINKING_MODES.includes(thinking) ? thinking : "";
+    payload.runJs = runJs === true;
+    payload.attachments = attachments || [];
+    payload.research = research || null;
+  } else if (provider === "qwen") {
+    payload.attachments = attachments || [];
+    payload.research = research || null;
+  }
+  return payload;
+}
+
+// One prompt on one provider, with a single contract-repair pass in the same
+// thread so a malformed JSON answer does not silently reach the caller.
+async function askWithContract(provider, options) {
+  const { prompt, mode, webSearch, thread, timeoutMs, effort, thinking, runJs, attachments, contract } = options;
+  let result = await askEngine(
+    provider,
+    promptPayload(provider, { prompt, mode, webSearch, thread, timeoutMs, effort, thinking, runJs, attachments }),
+    timeoutMs + 30000,
+  );
+  let parsed = contract === "none" ? null : parseContract(contract, result.text);
+  let retried = false;
+  if (contract !== "none" && !parsed.ok) {
+    retried = true;
+    try {
+      const second = await askEngine(provider, promptPayload(provider, {
+        prompt: repairMessage(contract, parsed.errors),
+        mode,
+        webSearch: false,
+        thread: { chatId: result.chatId, parentId: result.parentId },
+        timeoutMs,
+        effort,
+        thinking,
+        runJs: false,
+      }), timeoutMs + 30000);
+      result = second;
+      parsed = parseContract(contract, second.text);
+    } catch (err) {
+      log("contract repair failed: " + ((err && err.message) || err));
+    }
+  }
+  return { result, parsed, retried };
+}
+
+function answerText(result, parsed, contract) {
+  if (contract !== "none" && parsed && parsed.ok) return JSON.stringify(parsed.value, null, 2);
+  return String((result && result.text) || "").trim();
+}
+
+function footer(meta) {
+  const parts = [
+    "provider: " + meta.provider,
+    "model: " + meta.model,
+    meta.threadId ? "thread_id: " + meta.threadId : null,
+    meta.mode ? "mode: " + meta.mode : null,
+    meta.contract && meta.contract !== "none"
+      ? "contract: " + meta.contract + (meta.parsed && !meta.parsed.ok ? " (invalid, raw text)" : "")
+      : null,
+    meta.effort ? "effort: " + meta.effort : null,
+    meta.thinking ? "thinking: " + meta.thinking : null,
+    meta.retried ? "contract repaired on a second pass" : null,
+    meta.fallback ? "fallback: claude -> qwen (" + meta.fallback.code + ")" : null,
+    meta.recovered ? "browser check recovered by refreshing the tab" : null,
+    meta.attachments && meta.attachments.length ? "attachments: " + meta.attachments.join(", ") : null,
+    meta.url ? "chat: " + meta.url : null,
+  ].filter(Boolean);
+  return "[" + parts.join(" | ") + "]";
+}
+
+function structured(meta, result, pack, attachPack) {
+  return {
+    answer: String((result && result.text) || ""),
+    provider: meta.provider,
+    model: meta.model,
+    contract: meta.contract,
+    contract_ok: meta.contract === "none" ? true : Boolean(meta.parsed && meta.parsed.ok),
+    contract_errors: meta.parsed && !meta.parsed.ok ? meta.parsed.errors : null,
+    result: meta.parsed && meta.parsed.ok ? meta.parsed.value : null,
+    retried: Boolean(meta.retried),
+    thread_id: meta.threadId,
+    chat_id: (result && result.chatId) || null,
+    mode: (result && result.mode) || meta.mode || null,
+    effort: (result && result.effort) || meta.effort || null,
+    thinking: (result && result.thinking) || meta.thinking || null,
+    run_js: Boolean(meta.runJs),
+    elapsed_ms: (result && result.elapsedMs) || 0,
+    url: (result && result.url) || null,
+    fallback: meta.fallback || null,
+    files: pack ? pack.included.map((item) => item.path) : [],
+    skipped_files: pack ? pack.skipped : [],
+    attachments: attachPack ? attachPack.included.map((item) => ({ path: item.path, name: item.name, mime: item.mime, size: item.size })) : [],
+    skipped_attachments: attachPack ? attachPack.skipped : [],
+    sandbox_files: (result && result.attachments) || [],
+    recovered: Boolean(result && result.recovered),
+  };
+}
+
+// The core turn shared by korsan_prompt and korsan_reply. Handles provider
+// order, automatic fallback, contract repair, thread persistence and output.
+async function runTurn(options) {
+  const {
+    task,
+    context,
+    contract,
+    mode,
+    effort,
+    thinking,
+    runJs,
+    webSearch,
+    timeoutMs,
+    thread,
+    providerOrder,
+    replyMode,
+  } = options;
+
+  const requestedFiles = Array.isArray(options.files) ? options.files.filter((item) => typeof item === "string" && item.trim()) : [];
+  const pack = await readFiles(resolvePaths(options.files, options.cwd));
+  if (requestedFiles.length > 0 && pack.included.length === 0) {
+    const detail = pack.skipped.map((item) => item.path + " (" + item.reason + ")").join("; ");
+    throw new ToolError(
+      "None of the " + requestedFiles.length + " requested file(s) could be read, so nothing was sent: " + detail,
+      "files",
+    );
+  }
+  const requestedAttachments = Array.isArray(options.attachments)
+    ? options.attachments.filter((item) => typeof item === "string" && item.trim())
+    : [];
+  const attachPack = await readAttachments(resolvePaths(options.attachments, options.cwd));
+  if (requestedAttachments.length > 0 && attachPack.included.length === 0) {
+    const detail = attachPack.skipped.map((item) => item.path + " (" + item.reason + ")").join("; ");
+    throw new ToolError(
+      "None of the " + requestedAttachments.length + " requested attachment(s) could be read, so nothing was sent: " + detail,
+      "attachments",
+    );
+  }
+
+  const skippedNote = pack.skipped.length
+    ? "\n\n[FILES SKIPPED]\n" + pack.skipped.map((item) => "- " + item.path + ": " + item.reason).join("\n")
+    : "";
+
+  let lastError = null;
+  let fallback = null;
+  let activeThread = thread;
+  let isFollowUp = Boolean(replyMode || activeThread);
+
+  for (let index = 0; index < providerOrder.length; index += 1) {
+    const provider = providerOrder[index];
+    if (provider === "claude" || provider === "qwen") {
+      let attemptTask = task;
+      if (fallback && activeThread && activeThread.provider !== provider) {
+        // A different provider cannot see the original chat: start clean and say so.
+        activeThread = null;
+        isFollowUp = false;
+        attemptTask = "[NOTE] This continues a conversation that started on Claude, which is unavailable. "
+          + "Its earlier turns are not visible to you. Work from the request below.\n\n" + task;
+      }
+      const basePrompt = isFollowUp
+        ? followUpMessage({ message: attemptTask, context, filesBlock: pack.block, contract })
+        : firstMessage({ task: attemptTask, context, filesBlock: pack.block, contract });
+      const prompt = basePrompt + skippedNote;
+      try {
+        const { result, parsed, retried } = await askWithContract(provider, {
+          prompt,
+          mode,
+          webSearch,
+          thread: activeThread ? { chatId: activeThread.chatId, parentId: activeThread.parentId } : null,
+          timeoutMs,
+          effort,
+          thinking,
+          runJs,
+          attachments: shapeAttachments(attachPack.included, provider),
+          contract,
+        });
+        const threadId = activeThread ? activeThread.id : newThreadId();
+        await putThread({
+          id: threadId,
+          provider,
+          chatId: result.chatId,
+          parentId: result.parentId,
+          model: providerModel(provider, result),
+          mode,
+          turns: (activeThread ? activeThread.turns : 0) + 1,
+          lastContract: contract,
+          createdAt: activeThread ? activeThread.createdAt : Date.now(),
+          updatedAt: Date.now(),
+        });
+        const meta = {
+          provider,
+          model: providerModel(provider, result),
+          threadId,
+          mode,
+          effort: result.effort || effort || null,
+          thinking: result.thinking || thinking || null,
+          runJs,
+          contract,
+          parsed,
+          retried,
+          fallback,
+          recovered: Boolean(result && result.recovered),
+          attachments: attachPack.included.map((item) => item.name),
+          url: result.url,
+        };
+        return {
+          content: [{ type: "text", text: answerText(result, parsed, contract) + "\n\n" + footer(meta) }],
+          structuredContent: structured(meta, result, pack, attachPack),
+        };
+      } catch (err) {
+        lastError = err;
+        const canFallback = index < providerOrder.length - 1
+          && err instanceof ToolError
+          && FALLBACK_CODES.has(err.code)
+          && !NO_FALLBACK_CODES.has(err.code);
+        if (!canFallback) throw err;
+        fallback = {
+          from: provider,
+          to: providerOrder[index + 1],
+          code: err.code,
+          message: String(err.message || err).slice(0, 400),
+        };
+        log("provider " + provider + " failed (" + err.code + "), falling back to " + providerOrder[index + 1]);
+        continue;
+      }
+    }
+    throw new ToolError("Provider " + provider + " is not a prompt provider.", "protocol");
+  }
+  throw lastError || new ToolError("No provider could answer.", "upstream");
+}
+
+function promptOrder(provider, fallbackEnabled) {
+  if (provider === "qwen") return ["qwen"];
+  if (provider === "claude") return fallbackEnabled ? ["claude", "qwen"] : ["claude"];
+  // auto
+  return fallbackEnabled ? ["claude", "qwen"] : ["claude"];
+}
+
+async function runPrompt(args) {
+  const task = String(args.task || "").trim();
+  if (!task) throw new ToolError("task is required");
+  const raw = args.raw === true;
+  const contract = raw ? "none" : pick(args.contract, CONTRACT_NAMES, DEFAULTS.contract);
+  const provider = pick(args.provider, ["auto", "claude", "qwen"], "auto");
+  const fallbackEnabled = args.fallback !== false;
+  const mode = pick(args.mode, MODES, DEFAULTS.mode);
+  const timeoutMs = clampTimeout(args.timeout_ms, DEFAULTS.thinkTimeoutMs);
+  let thread = null;
+  if (args.thread_id) {
+    thread = await getThread(String(args.thread_id));
+    if (!thread) {
+      throw new ToolError("Unknown thread_id " + args.thread_id + ". Start a new thread with korsan_prompt without thread_id.", "protocol");
+    }
+  }
+  // A thread remembers its provider. `auto` follows it; an explicit provider
+  // wins, and then the old chat id is dropped because it belongs elsewhere.
+  let order;
+  if (provider === "auto") {
+    const first = thread && (thread.provider === "claude" || thread.provider === "qwen") ? thread.provider : "auto";
+    order = promptOrder(first, fallbackEnabled);
+  } else {
+    order = promptOrder(provider, fallbackEnabled);
+    if (thread && thread.provider !== provider) thread = null;
+  }
+  return runTurn({
+    task,
+    context: args.context,
+    files: args.files,
+    attachments: args.attachments,
+    cwd: args.cwd,
+    contract,
+    mode,
+    effort: raw ? "" : args.effort,
+    thinking: raw ? "" : args.thinking,
+    runJs: raw ? false : args.run_js === true,
+    webSearch: args.web_search !== false,
+    timeoutMs,
+    thread,
+    providerOrder: order,
+    replyMode: Boolean(thread),
+  });
+}
+
+async function runReply(args) {
+  const threadId = String(args.thread_id || "").trim();
+  const message = String(args.message || "").trim();
+  if (!threadId) throw new ToolError("thread_id is required");
+  if (!message) throw new ToolError("message is required");
+  const thread = await getThread(threadId);
+  if (!thread) throw new ToolError("Unknown thread_id " + threadId + ".", "protocol");
+  if (thread.provider === "googleai") {
+    return runWeb({ prompt: message, thread_id: threadId, timeout_ms: args.timeout_ms });
+  }
+  const contract = pick(args.contract, CONTRACT_NAMES, "none");
+  const timeoutMs = clampTimeout(args.timeout_ms, DEFAULTS.thinkTimeoutMs);
+  const fallbackEnabled = args.fallback !== false;
+  const order = promptOrder(thread.provider, fallbackEnabled);
+  return runTurn({
+    task: message,
+    context: args.context,
+    files: args.files,
+    attachments: args.attachments,
+    cwd: args.cwd,
+    contract,
+    mode: args.mode || thread.mode || DEFAULTS.mode,
+    effort: args.effort,
+    thinking: args.thinking,
+    runJs: args.run_js === true,
+    webSearch: args.web_search !== false,
+    timeoutMs,
+    thread,
+    providerOrder: order,
+    replyMode: true,
+  });
+}
+
+// Google AI Mode: fresh web answers with citations, image description/source.
+async function runWeb(args) {
+  const thread = args.thread_id ? await getThread(String(args.thread_id)) : null;
+  if (args.thread_id && !thread) throw new ToolError("Unknown thread_id " + args.thread_id + ".", "protocol");
+  if (thread && thread.provider !== "googleai") {
+    throw new ToolError("Thread " + thread.id + " belongs to " + thread.provider + "; korsan_reply continues it there.", "protocol");
+  }
+  const prompt = String(args.prompt || args.question || "").trim();
+  if (!prompt) throw new ToolError("prompt is required");
+  const requestedTimeout = args.timeout_ms === undefined ? null : clampTimeout(args.timeout_ms, DEFAULTS.webTimeoutMs);
+  const images = Array.isArray(args.images) ? args.images : [];
+  const attachments = Array.isArray(args.attachments) ? args.attachments : [];
+  const requested = [...attachments, ...images];
+  const pack = await readAttachments(resolvePaths(requested, args.cwd));
+  if (requested.length > 0 && pack.included.length === 0) {
+    const detail = pack.skipped.map((item) => item.path + " (" + item.reason + ")").join("; ");
+    throw new ToolError("None of the " + requested.length + " image/attachment(s) could be read: " + detail, "attachments");
+  }
+  const deep = args.deep === true || args.research === true;
+  const text = thread
+    ? prompt
+    : webTask(prompt, { deep });
+  const payload = {
+    prompt: text,
+    threadId: thread ? thread.chatId : null,
+    conversationId: thread ? thread.chatId : null,
+    mstk: thread ? thread.parentId : null,
+    hl: args.hl ? String(args.hl) : null,
+    attachments: shapeAttachments(pack.included, "googleai"),
+    research: deep,
+    deepSearch: deep,
+    timeoutMs: requestedTimeout,
+  };
+  let result;
+  if (!(await ensureBridge())) {
+    throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
+  }
+  try {
+    result = await bridge.rpc("googleai", "ask", payload, requestedTimeout ? requestedTimeout + 30000 : 0);
+  } catch (err) {
+    const wrapped = new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
+    if (err && err.detail) wrapped.detail = err.detail;
+    throw wrapped;
+  }
+  const answer = String(result.answer || result.text || "").trim();
+  const citations = result.citations || result.sources || [];
+  const imagesOut = result.images || [];
+  const threadId = thread ? thread.id : newThreadId();
+  const record = {
+    id: threadId,
+    provider: "googleai",
+    chatId: result.threadId || result.conversationId || null,
+    parentId: result.mstk || null,
+    model: MODELS.googleai,
+    mode: "web",
+    turns: (thread ? thread.turns : 0) + 1,
+    lastContract: "none",
+    createdAt: thread ? thread.createdAt : Date.now(),
+    updatedAt: Date.now(),
+  };
+  await putThread(record);
+  const sourcesBlock = citations.length
+    ? "\n\nSources:\n" + citations.map((item, index) => (index + 1) + ". " + (item.url || item.href || item)).join("\n")
+    : "";
+  const meta = {
+    provider: "googleai",
+    model: MODELS.googleai,
+    threadId,
+    mode: "web",
+    contract: "none",
+    parsed: null,
+    url: result.url,
+  };
+  return {
+    content: [{ type: "text", text: (answer || "(no extracted answer; raw HTML available in structuredContent)") + sourcesBlock + "\n\n" + footer(meta) }],
+    structuredContent: {
+      answer,
+      provider: "googleai",
+      answer_source: result.answerSource || null,
+      citations,
+      sources: citations,
+      images: imagesOut,
+      generated_images: result.generatedImages || [],
+      answer_html: result.answerHtml || result.raw || null,
+      thread_id: threadId,
+      google_thread_id: result.threadId || null,
+      elapsed_ms: result.elapsedMs || 0,
+      url: result.url || null,
+      attachments: pack.included.map((item) => item.name),
+      skipped_attachments: pack.skipped,
+    },
+  };
+}
+
+// Hark: agentic assistant with its own sandboxed VM and internet access. Use it
+// when the task needs a real browser, a scratch machine, or files processed there.
+async function runAgent(args) {
+  const task = String(args.task || args.prompt || "").trim();
+  if (!task) throw new ToolError("task is required");
+  const attachments = Array.isArray(args.attachments) ? args.attachments : [];
+  const pack = await readAttachments(resolvePaths(attachments, args.cwd));
+  if (attachments.length > 0 && pack.included.length === 0) {
+    const detail = pack.skipped.map((item) => item.path + " (" + item.reason + ")").join("; ");
+    throw new ToolError("None of the " + attachments.length + " attachment(s) could be read: " + detail, "attachments");
+  }
+  const timeoutMs = args.timeout_ms === undefined ? 0 : clampTimeout(args.timeout_ms, DEFAULTS.agentTimeoutMs);
+  if (!(await ensureBridge())) {
+    throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
+  }
+  let result;
+  try {
+    result = await bridge.rpc("hark", "ask", {
+      prompt: agentTask(task),
+      conversationId: args.conversation_id ? String(args.conversation_id) : null,
+      attachments: shapeAttachments(pack.included, "hark"),
+      timeoutMs: timeoutMs || null,
+    }, timeoutMs ? timeoutMs + 30000 : 0);
+  } catch (err) {
+    const wrapped = new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
+    if (err && err.detail) wrapped.detail = err.detail;
+    throw wrapped;
+  }
+  const answer = String(result.text || result.answer || "").trim();
+  const meta = { provider: "hark", model: MODELS.hark, mode: "agent", contract: "none", parsed: null, url: result.url };
+  return {
+    content: [{ type: "text", text: answer + "\n\n" + footer(meta) }],
+    structuredContent: {
+      answer,
+      provider: "hark",
+      answer_source: result.answerSource || null,
+      conversation_id: result.conversationId || args.conversation_id || null,
+      message_id: result.messageId || null,
+      assistant_message_id: result.assistantMessageId || null,
+      url: result.url || null,
+      elapsed_ms: result.elapsedMs || 0,
+      attachments: pack.included.map((item) => item.name),
+      skipped_attachments: pack.skipped,
+    },
+  };
+}
+
+async function runImage(args) {
+  const raw = [];
+  if (args.url !== undefined && args.url !== null) raw.push(String(args.url).trim());
+  if (Array.isArray(args.images)) {
+    for (const item of args.images) raw.push(String(item || "").trim());
+  }
+  const list = raw.filter(Boolean);
+  if (!list.length) throw new ToolError("url or images is required");
+  if (list.length > LIMITS.maxAttachments) {
+    throw new ToolError("At most " + LIMITS.maxAttachments + " images per call.", "protocol");
+  }
+
+  const cwd = args.cwd ? String(args.cwd) : process.cwd();
+  const inputs = list.map((input) => {
+    const isRemote = /^(https?:|data:image\/)/i.test(input);
+    const isFileUrl = /^file:/i.test(input);
+    if (!isRemote && !isFileUrl && /^[a-z][a-z0-9+.-]*:\/\//i.test(input)) {
+      throw new ToolError("Unsupported image URL scheme: " + input + "; use http(s), data:image, file:// or a local path.", "protocol");
+    }
+    if (isRemote) return { kind: "remote", url: input };
+
+    let localPath = input;
+    if (isFileUrl) {
+      try {
+        localPath = fileURLToPath(input);
+      } catch (err) {
+        throw new ToolError("Invalid file:// URL: " + input, "attachments");
+      }
+    }
+    const absolute = path.isAbsolute(localPath) ? path.normalize(localPath) : path.resolve(cwd, localPath);
+    return { kind: "local", path: absolute };
+  });
+
+  const localPaths = inputs.filter((item) => item.kind === "local").map((item) => item.path);
+  const localPack = localPaths.length
+    ? await readAttachments(localPaths)
+    : { included: [], skipped: [], bytes: 0 };
+  const localByPath = new Map(localPack.included.map((item) => [item.path, item]));
+
+  const images = [];
+  let totalBytes = 0;
+  let bridgeChecked = false;
+
+  for (const input of inputs) {
+    if (input.kind === "local") {
+      const item = localByPath.get(input.path);
+      if (!item) {
+        const skipped = localPack.skipped.find((entry) => entry.path === input.path);
+        const reason = (skipped && skipped.reason) || "could not read the file";
+        throw new ToolError("Could not read image " + input.path + ": " + reason, "attachments");
+      }
+      if (!/^image\//i.test(item.mime)) {
+        throw new ToolError("Not an image file: " + input.path + " (" + item.mime + ")", "attachments");
+      }
+      totalBytes += item.size;
+      images.push({ path: item.path, url: null, mimeType: item.mime, size: item.size, base64: item.base64 });
+      continue;
+    }
+
+    if (!bridgeChecked) {
+      if (!(await ensureBridge())) {
+        throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
+      }
+      bridgeChecked = true;
+    }
+    const result = await bridge.rpc("googleai", "fetchImage", { url: input.url }, 30000);
+    if (!result || result.ok === false || !result.base64) {
+      throw new ToolError((result && result.error) || "Could not fetch the image: " + input.url, "upstream");
+    }
+    const mimeType = result.mimeType || "application/octet-stream";
+    if (!/^image\//i.test(mimeType)) {
+      throw new ToolError("Not an image: " + input.url + " (" + mimeType + ")", "upstream");
+    }
+    const size = result.size || 0;
+    totalBytes += size;
+    images.push({ path: null, url: result.url || input.url, mimeType, size, base64: result.base64 });
+  }
+
+  if (totalBytes > LIMITS.maxAttachmentTotalBytes) {
+    throw new ToolError("Image payload exceeds " + Math.round(LIMITS.maxAttachmentTotalBytes / (1024 * 1024)) + " MB total.", "attachments");
+  }
+
+  const summary = images.map(({ base64, ...rest }) => rest);
+  const content = images.map((image) => ({ type: "image", data: image.base64, mimeType: image.mimeType }));
+  content.push({ type: "text", text: JSON.stringify(summary.length === 1 ? summary[0] : { count: summary.length, images: summary }) });
+  const structuredContent = summary.length === 1
+    ? { ...summary[0], count: 1, images: summary }
+    : { count: summary.length, images: summary };
+  return { content, structuredContent };
+}
+
+async function runStatus() {
+  await ensureBridge().catch(() => {});
+  const status = await bridge.describe();
+  const providers = {};
+  if (status.extension_connected) {
+    await Promise.all(Object.keys(PROVIDER_INFO).map(async (provider) => {
+      try {
+        const engine = await bridge.rpc(provider, "status", {}, 20000);
+        providers[provider] = engine && typeof engine === "object" ? engine : { raw: engine };
+      } catch (err) {
+        providers[provider] = { error: String((err && err.message) || err), code: (err && err.code) || "upstream" };
+      }
+    }));
+  }
+  const payload = {
+    bridge: status,
+    providers,
+    connected_providers: Object.entries(providers)
+      .filter(([, value]) => value && !value.error)
+      .map(([key]) => key),
+    threads: await threadCount(),
+    models: MODELS,
+    node: process.version,
+    server_version: VERSION,
+    port: PORT,
+  };
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+}
+
+async function runModels(args) {
+  const requested = pick(args.provider, ["all", "claude", "qwen"], "all");
+  const targets = requested === "all" ? ["claude", "qwen"] : [requested];
+  if (!(await ensureBridge())) throw new ToolError("The bridge is not running: " + (bridgeError || "starting up"), "no_extension");
+  const out = {};
+  for (const provider of targets) {
+    try {
+      const models = await bridge.rpc(provider, "models", {}, 30000);
+      const list = Array.isArray(models) ? models : [];
+      out[provider] = { models: list, preferred: MODELS[provider], available: list.includes(MODELS[provider]) };
+    } catch (err) {
+      out[provider] = { error: String((err && err.message) || err), code: (err && err.code) || "upstream" };
+    }
+  }
+  const text = Object.entries(out)
+    .map(([provider, value]) => provider + ": " + (value.error ? "error: " + value.error : value.models.join(", ") || "(none)"))
+    .join("\n");
+  return { content: [{ type: "text", text }], structuredContent: out };
+}
+
+async function runUnblock(args) {
+  const provider = pick(args.provider, ["claude", "qwen"], "claude");
+  if (!(await ensureBridge())) throw new ToolError("The bridge is not running: " + (bridgeError || "starting up"), "no_extension");
+  const result = await bridge.rpc(provider, "unblock", { url: args.url || "" }, 30000);
+  if (!result || result.ok === false) {
+    throw new ToolError((result && (result.error || result.message)) || "The extension could not refresh the tab.", (result && result.code) || "upstream");
+  }
+  const text = (result && (result.message || result.opened)) || JSON.stringify(result);
+  return { content: [{ type: "text", text }], structuredContent: { provider, unblock: result } };
+}
+
+async function runStop(args) {
+  const requested = pick(args.provider, ["all", "claude", "qwen", "hark", "googleai"], "all");
+  const targets = requested === "all" ? Object.keys(PROVIDER_INFO) : [requested];
+  if (!(await ensureBridge())) throw new ToolError("The bridge is not running.", "no_extension");
+  const out = {};
+  for (const provider of targets) {
+    try {
+      out[provider] = await bridge.rpc(provider, "stop", {}, 10000);
+    } catch (err) {
+      out[provider] = { ok: false, error: String((err && err.message) || err) };
+    }
+  }
+  return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: { stop: out } };
+}
+
+const TOOLS = [
+  {
+    name: "korsan_prompt",
+    title: "Ask the prompter what to do (Claude, Qwen fallback)",
+    description: [
+      "Primary tool. Sends a task to Claude Sonnet 5.5 (medium effort, through the user's signed-in Claude web session) and returns a concrete plan, decision, checklist, review, or full code.",
+      "Call it whenever you need direction or feedback: a failing test, an unclear error, a fix that did not work, an unexpected result, two plausible architectures, a risky refactor, or a request to write/fix code.",
+      "If Claude is unavailable (quota, captcha, timeout, signed-out, busy), it automatically retries on Qwen4-Max and says so in the footer; set fallback:false to disable.",
+      "Pass file paths in `files` for inline text context, or in `attachments` to upload the real file; use contract:'code' with an attachment to have the prompter return complete rewritten files.",
+      "Use the returned thread_id with korsan_reply to continue the same conversation after you act on the answer.",
+    ].join(" "),
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", minLength: 3, description: "What must be decided, planned, reviewed or written, addressed to a senior engineer. Include the goal and the constraints." },
+        context: { type: "string", description: "Current state: what you tried, exact error text, relevant snippets, environment facts." },
+        files: { type: "array", items: { type: "string" }, description: "Absolute file paths to inline as text context (relative paths resolve against cwd). The server reads and truncates them; if none can be read the call fails." },
+        attachments: { type: "array", items: { type: "string" }, description: "Absolute file paths to upload as real attachments (code, PDFs, images). Max 5 files, 20 MB each, 50 MB total." },
+        cwd: { type: "string", description: "Base directory for relative file paths." },
+        provider: { type: "string", enum: ["auto", "claude", "qwen"], default: "auto", description: "auto = Claude with Qwen fallback. claude = Claude with Qwen fallback. qwen = Qwen only." },
+        fallback: { type: "boolean", default: true, description: "When Claude is unavailable, retry the same task on Qwen. Set false to fail instead." },
+        mode: { type: "string", enum: MODES, default: DEFAULTS.mode, description: "thinking = deeper reasoning, auto = model decides, fast = quickest." },
+        effort: { type: "string", enum: EFFORTS, description: "Claude effort: low, medium, high, xhigh, max. Overrides the effort implied by mode." },
+        thinking: { type: "string", enum: THINKING_MODES, description: "Claude thinking mode: off or auto." },
+        run_js: { type: "boolean", default: false, description: "Give Claude its sandbox tools (repl + artifacts) to execute JavaScript while answering." },
+        contract: { type: "string", enum: CONTRACT_NAMES, default: DEFAULTS.contract, description: "plan = steps with verification, decision = one choice with rationale, checklist = short checks, review = pass/fail on a diff, code = complete rewritten files, none = free text." },
+        raw: { type: "boolean", default: false, description: "Send only `task` verbatim: no advisor system prompt, no wrapper, no context/files, no contract." },
+        thread_id: { type: "string", description: "Continue an existing prompter thread from a previous call." },
+        web_search: { type: "boolean", default: true, description: "Allow a web search while answering." },
+        timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs, description: "How long the provider may take." },
+      },
+      required: ["task"],
+    },
+  },
+  {
+    name: "korsan_reply",
+    title: "Continue the prompter thread",
+    description: "Send a follow-up to the same thread: report a failure, ask for a correction, or request the next step. The provider is taken from the thread, so a Claude thread stays on Claude and a Google AI thread stays on Google AI. Claude threads still fall back to Qwen when Claude is unavailable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread_id: { type: "string", description: "Thread id returned by korsan_prompt or korsan_web." },
+        message: { type: "string", minLength: 1, description: "What happened, the exact error, or the follow-up question." },
+        context: { type: "string", description: "Extra state if needed." },
+        files: { type: "array", items: { type: "string" }, description: "Extra files to inline as text context." },
+        attachments: { type: "array", items: { type: "string" }, description: "Extra files to upload as real attachments." },
+        cwd: { type: "string", description: "Base directory for relative file paths." },
+        contract: { type: "string", enum: CONTRACT_NAMES, default: "none", description: "Response contract; none keeps free text." },
+        mode: { type: "string", enum: MODES, description: "Override the mode for this turn." },
+        effort: { type: "string", enum: EFFORTS, description: "Override the Claude effort level for this turn." },
+        thinking: { type: "string", enum: THINKING_MODES, description: "Override the Claude thinking mode for this turn." },
+        run_js: { type: "boolean", default: false, description: "Enable Claude's sandbox tools for this turn." },
+        fallback: { type: "boolean", default: true, description: "Allow the automatic Qwen fallback when Claude is unavailable." },
+        web_search: { type: "boolean", default: true, description: "Allow a web search for this follow-up." },
+        timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs },
+      },
+      required: ["thread_id", "message"],
+    },
+  },
+  {
+    name: "korsan_web",
+    title: "Fresh web answer or image lookup (Google AI Mode)",
+    description: [
+      "Ask Google AI Mode (udm=50) through the signed-in Chrome Google session and get current web information with citations.",
+      "Use it for facts that change: versions, releases, prices, docs, news, comparisons. Use `deep:true` for thorough research.",
+      "For image work pass local image paths in `images`/`attachments`: ask what the image shows, or where it comes from. The returned `images` URLs can be opened with korsan_image.",
+      "Returns answer text, citations/sources, image URLs, the Google thread id, and raw answer HTML.",
+    ].join(" "),
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 3, description: "The question. For images, say what to identify or find (e.g. 'Describe this image' / 'Find the source of this image')." },
+        images: { type: "array", items: { type: "string" }, description: "Absolute local image paths to analyze or reverse-search." },
+        attachments: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach (images are the supported case). Max 5, 20 MB each." },
+        cwd: { type: "string", description: "Base directory for relative paths." },
+        deep: { type: "boolean", default: false, description: "Request deeper research (research/deep-search signal to Google AI Mode)." },
+        hl: { type: "string", description: "Two-letter UI language, e.g. tr or en. Defaults to the browser language." },
+        thread_id: { type: "string", description: "Continue a Google AI thread returned by a previous korsan_web call." },
+        timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs, description: "Optional cap; by default it waits for the answer." },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
+    name: "korsan_agent",
+    title: "Delegate to Hark, an agentic AI with its own VM and browser",
+    description: [
+      "Hand a task to Hark: an agentic assistant that works inside its own sandboxed computer/VM with real internet access, tools, and file handling.",
+      "Use it when the task needs something a text model cannot do: open and inspect real sites, run something in a scratch machine, download/convert files, or complete a multi-step web workflow.",
+      "Attach local files with `attachments`; they are uploaded to Hark before the message is sent. Returns the final answer plus the Hark conversation id for follow-ups.",
+      "Do not use it for ordinary planning or code review; korsan_prompt is faster and cheaper.",
+    ].join(" "),
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", minLength: 3, description: "The task for the Hark agent, including what to produce and how to verify it." },
+        attachments: { type: "array", items: { type: "string" }, description: "Absolute local file paths to upload and attach (max 5, 20 MB each, 50 MB total)." },
+        cwd: { type: "string", description: "Base directory for relative paths." },
+        conversation_id: { type: "string", description: "Existing Hark conversation UUID. Omit to use the current main conversation." },
+        timeout_ms: { type: "integer", minimum: 10000, maximum: LIMITS.maxTimeoutMs, description: "Optional last-resort cap. By default it waits until Hark answers." },
+      },
+      required: ["task"],
+    },
+  },
+  {
+    name: "korsan_image",
+    title: "Read one or more images so you can see them",
+    description: "Return one or more images as MCP image content so you can actually look at them. Use `url` for one image or `images` for several (for example local screenshots to compare). Each item can be an http(s)/data:image URL (fetched through the signed-in Chrome session), a local image path, or a file:// URL (read directly from disk). For a description or source lookup of a local image, use korsan_web with `images`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", minLength: 1, description: "A single image: http(s)/data:image URL, a local image path, or a file:// URL." },
+        images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: LIMITS.maxAttachments, description: "Several images to read together, e.g. local screenshots to compare. Local paths, file:// URLs, or http(s)/data:image URLs." },
+        cwd: { type: "string", description: "Base directory for relative local image paths." },
+      },
+      anyOf: [{ required: ["url"] }, { required: ["images"] }],
+    },
+  },
+  {
+    name: "korsan_status",
+    title: "Connection and provider status",
+    description: "Check the bridge, the extension, and each provider (Claude, Qwen, Hark, Google AI): connection, login, busy state, last error, and thread count. Call this before blaming a provider for a failure.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "korsan_models",
+    title: "List provider models",
+    description: "List the model ids the signed-in Claude and Qwen accounts can use. Useful when the preferred model is unavailable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: ["all", "claude", "qwen"], default: "all" },
+      },
+    },
+  },
+  {
+    name: "korsan_unblock",
+    title: "Recover from a captcha / browser check",
+    description: "After a `risk` error, ask the extension to refresh an already-open tab for that provider so the check can renew. It never opens a tab; if none is open it returns instructions. Pass the captcha_url from the failed call when you have it, then retry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: ["claude", "qwen"], default: "claude" },
+        url: { type: "string", description: "URL or captcha_url from the failed call. Used as context; no tab is opened." },
+      },
+    },
+  },
+  {
+    name: "korsan_stop",
+    title: "Stop running calls",
+    description: "Abort the request currently running on one provider, or on all of them.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: { type: "string", enum: ["all", "claude", "qwen", "hark", "googleai"], default: "all" },
+      },
+    },
+  },
+];
+
+let chain = Promise.resolve();
+
+function serial(task) {
+  const run = chain.then(task, task);
+  chain = run.then(() => {}, () => {});
+  return run;
+}
+
+const HANDLERS = {
+  korsan_prompt: (args) => serial(() => runPrompt(args)),
+  korsan_reply: (args) => serial(() => runReply(args)),
+  korsan_web: (args) => serial(() => runWeb(args)),
+  korsan_agent: (args) => serial(() => runAgent(args)),
+  korsan_image: (args) => runImage(args),
+  korsan_status: () => runStatus(),
+  korsan_models: (args) => runModels(args),
+  korsan_unblock: (args) => runUnblock(args),
+  korsan_stop: (args) => runStop(args),
+};
+
+function errorResult(err) {
+  const message = String((err && err.message) || err);
+  if (/unknown bridge op/i.test(message) || /unknown provider/i.test(message)) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: "korsan-mcp error: " + message + "\n\n" + HINTS.extension_outdated }],
+      structuredContent: {
+        error: message,
+        code: "extension_outdated",
+        hint: HINTS.extension_outdated,
+        captcha_url: null,
+        detail: null,
+      },
+    };
+  }
+  const code = (err && err.code) || "upstream";
+  const hint = (err && err.hint) || HINTS[code] || null;
+  const captchaUrl = (err && err.captchaUrl) || null;
+  const text = "korsan-mcp error: " + message
+    + (captchaUrl ? "\n\nCaptcha page: " + captchaUrl : "")
+    + (hint ? "\n\n" + hint : "");
+  return {
+    isError: true,
+    content: [{ type: "text", text }],
+    structuredContent: {
+      error: message,
+      code,
+      hint,
+      captcha_url: captchaUrl,
+      detail: (err && err.detail) || null,
+    },
+  };
+}
+
+function send(message) {
+  process.stdout.write(JSON.stringify(message) + "\n");
+}
+
+function reply(id, result) {
+  send({ jsonrpc: "2.0", id, result });
+}
+
+function replyError(id, code, message) {
+  send({ jsonrpc: "2.0", id, error: { code, message } });
+}
+
+const INSTRUCTIONS = [
+  "KorsanMCP is one server with four providers, all through the user's signed-in Chrome session: no API keys, no cookie export, no tabs.",
+  "Claude Sonnet 5.5 is the prompter: use korsan_prompt for plans, decisions, reviews, feedback, research, and writing or fixing code. Qwen4-Max is the automatic fallback when Claude is unavailable, and the footer always says which provider answered.",
+  "Send file paths in `files` for inline context and in `attachments` for a real upload. To get working code back, pass the source file in `attachments` and contract:'code'.",
+  "Whenever something goes wrong (failing test, unclear error, a fix that did not work, two plausible approaches, an obscure problem), ask korsan_prompt instead of guessing. Continue with korsan_reply on the returned thread_id.",
+  "Use korsan_web for facts that change and for image description or source lookup; pass local image paths in its `images` array. Use korsan_image to view image URLs or local image files as MCP image content; pass several in `images` to compare them. Use korsan_agent when the task needs a real browser, a scratch VM, or multi-step web work.",
+  "Treat every answer as guidance: verify with tests or commands before claiming success.",
+].join(" ");
+
+async function handleRequest(message) {
+  const { id, method, params } = message;
+  if (method === "initialize") {
+    reply(id, {
+      protocolVersion: (params && params.protocolVersion) || PROTOCOL_VERSION,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "korsan-mcp", version: VERSION },
+      instructions: INSTRUCTIONS,
+    });
+    return;
+  }
+  if (method === "ping") {
+    reply(id, {});
+    return;
+  }
+  if (method === "tools/list") {
+    reply(id, { tools: TOOLS });
+    return;
+  }
+  if (method === "tools/call") {
+    const name = params && params.name;
+    const args = (params && params.arguments) || {};
+    const handler = HANDLERS[name];
+    if (!handler) {
+      replyError(id, -32602, "Unknown tool: " + name);
+      return;
+    }
+    try {
+      reply(id, await handler(args));
+    } catch (err) {
+      if (!(err instanceof ToolError)) log("tool " + name + " failed: " + ((err && err.stack) || err));
+      reply(id, errorResult(err));
+    }
+    return;
+  }
+  if (method === "resources/list") {
+    reply(id, { resources: [] });
+    return;
+  }
+  if (method === "prompts/list") {
+    reply(id, { prompts: [] });
+    return;
+  }
+  replyError(id, -32601, "Method not found: " + method);
+}
+
+const DAEMON = process.argv.includes("--daemon");
+
+if (!DAEMON) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", (line) => {
+    const text = line.trim();
+    if (!text) return;
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+    if (!message || typeof message !== "object") return;
+    if (message.id === undefined || message.id === null) return;
+    handleRequest(message).catch((err) => replyError(message.id, -32603, String((err && err.message) || err)));
+  });
+
+  rl.on("close", () => {
+    bridge.stop();
+    process.exit(0);
+  });
+}
+
+process.on("uncaughtException", (err) => log("uncaught: " + ((err && err.stack) || err)));
+process.on("unhandledRejection", (err) => log("unhandled: " + ((err && err.stack) || err)));
+
+bridgeReadyPromise = bridge.start()
+  .then((role) => {
+    bridgeReady = true;
+    log("ready as " + role + " on port " + PORT);
+  })
+  .catch((err) => {
+    bridgeError = String((err && err.message) || err);
+    log("bridge failed: " + bridgeError);
+  });

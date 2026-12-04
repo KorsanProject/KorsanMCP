@@ -1,0 +1,291 @@
+import http from "node:http";
+import { acceptWebSocket } from "./ws.mjs";
+import { HOST, PORT } from "../../shared/protocol.mjs";
+
+const MAX_BODY = 80 * 1024 * 1024;
+const BRIDGE_NAME = "korsan-mcp-bridge";
+
+function fail(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+// One loopback WebSocket for all four engines. Every RPC names its provider, and
+// the extension dispatches to the matching engine.
+export class Bridge {
+  constructor({ port = PORT, host = HOST, log = () => {} } = {}) {
+    this.port = port;
+    this.host = host;
+    this.log = log;
+    this.role = null;
+    this.server = null;
+    this.extension = null;
+    this.pending = new Map();
+    this.sequence = 0;
+    this.startedAt = Date.now();
+  }
+
+  async start() {
+    try {
+      await this._listen();
+      this.role = "leader";
+      this.log("bridge listening on ws://" + this.host + ":" + this.port + "/extension");
+      return this.role;
+    } catch (err) {
+      if (err && err.code === "EADDRINUSE") {
+        const alive = await this._probe();
+        if (!alive) {
+          throw new Error("Port " + this.port + " is already in use by a program that is not a KorsanMCP bridge.");
+        }
+        this.role = "follower";
+        this.log("another KorsanMCP bridge owns " + this.port + ", forwarding requests");
+        return this.role;
+      }
+      throw err;
+    }
+  }
+
+  async stop() {
+    if (this.extension) {
+      try { this.extension.close(); } catch {}
+      this.extension = null;
+    }
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(fail("Bridge stopped", "bridge"));
+    }
+    this.pending.clear();
+    if (!this.server) return;
+    await new Promise((resolve) => this.server.close(resolve));
+    this.server = null;
+  }
+
+  async rpc(provider, op, args, timeoutMs = 60000) {
+    return this.call(provider, op, args, { timeoutMs });
+  }
+
+  async describe() {
+    const status = {
+      server: "korsan-mcp",
+      role: this.role,
+      port: this.port,
+      extension_connected: Boolean(this.extension),
+      pending: this.pending.size,
+      uptime_ms: Date.now() - this.startedAt,
+    };
+    if (this.role === "follower") {
+      const leader = await this._leaderHealth();
+      if (leader) {
+        status.leader = {
+          role: leader.role || "leader",
+          extension_connected: Boolean(leader.extension),
+          uptime_ms: Number(leader.uptimeMs) || 0,
+        };
+        status.extension_connected = Boolean(leader.extension);
+      }
+    }
+    return status;
+  }
+
+  async call(provider, op, args, { timeoutMs = 60000 } = {}) {
+    if (this.role === "follower") return this._forward(provider, op, args, timeoutMs);
+    if (!this.extension) {
+      throw fail("Chrome extension is not connected. Load Korsan MCP Bridge and keep Chrome open.", "no_extension");
+    }
+    return this._rpc(provider, op, args, timeoutMs);
+  }
+
+  _rpc(provider, op, args, timeoutMs) {
+    const id = ++this.sequence;
+    const ws = this.extension;
+    const message = JSON.stringify({ t: "rpc", id, provider, op, args });
+    return new Promise((resolve, reject) => {
+      const timer = timeoutMs > 0 ? setTimeout(() => {
+        this.pending.delete(id);
+        reject(fail("The " + provider + " engine did not answer " + op + " within " + Math.round(timeoutMs / 1000) + "s.", "timeout"));
+      }, timeoutMs) : null;
+      this.pending.set(id, { resolve, reject, timer, provider, op });
+      try {
+        ws.send(message);
+      } catch (err) {
+        this.pending.delete(id);
+        if (timer) clearTimeout(timer);
+        reject(fail("Could not send to the extension: " + String((err && err.message) || err), "extension"));
+      }
+    });
+  }
+
+  _forward(provider, op, args, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const body = Buffer.from(JSON.stringify({ provider, op, args, timeoutMs }), "utf8");
+      const req = http.request({
+        host: this.host,
+        port: this.port,
+        path: "/rpc",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": body.length,
+        },
+      }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { raw += chunk; if (raw.length > MAX_BODY) req.destroy(); });
+        res.on("end", () => {
+          let parsed = null;
+          try { parsed = JSON.parse(raw); } catch {}
+          if (!parsed) return reject(fail("Leader bridge returned invalid JSON", "bridge"));
+          if (parsed.ok) return resolve(parsed.result);
+          const err = fail(parsed.error?.message || "Leader bridge rejected request", parsed.error?.code || "bridge");
+          if (parsed.error?.detail) err.detail = parsed.error.detail;
+          if (parsed.error?.captchaUrl) err.captchaUrl = parsed.error.captchaUrl;
+          reject(err);
+        });
+      });
+      req.on("error", (err) => reject(fail("Could not reach leader bridge: " + err.message, "bridge")));
+      req.write(body);
+      req.end();
+    });
+  }
+
+  async _leaderHealth() {
+    return new Promise((resolve) => {
+      const req = http.request({ host: this.host, port: this.port, path: "/health", method: "GET", timeout: 1500 }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { raw += chunk; });
+        res.on("end", () => {
+          try {
+            const json = JSON.parse(raw);
+            resolve(json && json.ok && json.name === BRIDGE_NAME ? json : null);
+          } catch {
+            resolve(null);
+          }
+        });
+      });
+      req.on("error", () => resolve(null));
+      req.on("timeout", () => { req.destroy(); resolve(null); });
+      req.end();
+    });
+  }
+
+  async _probe() {
+    return new Promise((resolve) => {
+      const req = http.request({ host: this.host, port: this.port, path: "/health", method: "GET", timeout: 1500 }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { raw += chunk; });
+        res.on("end", () => {
+          try {
+            const json = JSON.parse(raw);
+            resolve(Boolean(json && json.ok && json.name === BRIDGE_NAME));
+          } catch {
+            resolve(false);
+          }
+        });
+      });
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => { req.destroy(); resolve(false); });
+      req.end();
+    });
+  }
+
+  _listen() {
+    return new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => this._handleHttp(req, res));
+      server.on("upgrade", (req, socket) => this._handleUpgrade(req, socket));
+      server.on("error", reject);
+      server.listen(this.port, this.host, () => {
+        this.server = server;
+        server.off("error", reject);
+        resolve();
+      });
+    });
+  }
+
+  async _handleHttp(req, res) {
+    const url = new URL(req.url || "/", "http://" + this.host);
+    if (req.method === "GET" && url.pathname === "/health") {
+      const body = JSON.stringify({
+        ok: true,
+        name: BRIDGE_NAME,
+        role: this.role,
+        extension: Boolean(this.extension),
+        uptimeMs: Date.now() - this.startedAt,
+      });
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(body);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/rpc") {
+      let raw = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { raw += chunk; if (raw.length > MAX_BODY) req.destroy(); });
+      req.on("end", async () => {
+        try {
+          const body = JSON.parse(raw || "{}");
+          const result = await this.call(body.provider, body.op, body.args || {}, { timeoutMs: Number(body.timeoutMs) || 0 });
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result }));
+        } catch (err) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            ok: false,
+            error: {
+              message: err.message,
+              code: err.code || "bridge",
+              detail: err.detail,
+              captchaUrl: err.captchaUrl,
+            },
+          }));
+        }
+      });
+      return;
+    }
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end(BRIDGE_NAME);
+  }
+
+  _handleUpgrade(req, socket) {
+    const url = new URL(req.url || "/", "http://" + this.host);
+    if (url.pathname !== "/extension") {
+      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(req, socket);
+    if (!ws) return;
+    if (this.extension) {
+      try { this.extension.close(); } catch {}
+    }
+    this.extension = ws;
+    this.log("extension connected");
+    ws.onmessage = (raw) => this._handleExtensionMessage(raw);
+    ws.onclose = () => {
+      if (this.extension === ws) {
+        this.extension = null;
+        this.log("extension disconnected");
+      }
+    };
+  }
+
+  _handleExtensionMessage(raw) {
+    let message = null;
+    try { message = JSON.parse(String(raw)); } catch { return; }
+    if (!message || message.t !== "rpc") return;
+    const pending = this.pending.get(message.id);
+    if (!pending) return;
+    this.pending.delete(message.id);
+    if (pending.timer) clearTimeout(pending.timer);
+    if (message.ok) return pending.resolve(message.result);
+    const text = typeof message.error === "string"
+      ? message.error
+      : (message.error && message.error.message) || "Extension RPC failed";
+    const error = fail(text, (message.error && message.error.code) || "upstream");
+    if (message.error && message.error.detail) error.detail = message.error.detail;
+    if (message.error && message.error.captchaUrl) error.captchaUrl = message.error.captchaUrl;
+    if (message.error && message.error.recovered) error.recovered = message.error.recovered;
+    pending.reject(error);
+  }
+}

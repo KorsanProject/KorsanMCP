@@ -1,0 +1,53 @@
+{
+  "name": "korsan-mcp",
+  "version": "2.0.0",
+  "description": "One MCP server + one Chrome extension: Claude as the prompter (Qwen fallback), Hark as the agentic VM/browser, Google AI Mode for current info and image work.",
+  "author": "KorsanProject",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KorsanProject/KorsanMCP.git"
+  },
+  "homepage": "https://github.com/KorsanProject/KorsanMCP#readme",
+  "bugs": {
+    "url": "https://github.com/KorsanProject/KorsanMCP/issues"
+  },
+  "type": "module",
+  "bin": {
+    "korsan-mcp": "mcp/server.mjs"
+  },
+  "files": [
+    "mcp/",
+    "shared/",
+    "extension/",
+    "bin/",
+    "scripts/",
+    "test/",
+    "korsan-mcp.cmd",
+    "README.md",
+    "README.tr.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "start": "node mcp/server.mjs",
+    "test": "node --experimental-websocket test/smoke.mjs",
+    "check": "node --check mcp/server.mjs && node --check mcp/lib/bridge.mjs && node --check mcp/lib/ws.mjs && node --check mcp/lib/files.mjs && node --check mcp/lib/threads.mjs && node --check mcp/lib/providers.mjs && node --check shared/protocol.mjs && node --check shared/contracts.mjs && node --check shared/prompt.mjs && node --check extension/bridge.js && node --check extension/service_worker.js && node --check extension/sse.js && node --check extension/engines/claude.js && node --check extension/engines/qwen.js && node --check extension/engines/googleai.js && node --check extension/engines/hark.js && node --check extension/capture-main.js && node --check extension/capture-bridge.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "claude",
+    "qwen",
+    "google-ai",
+    "hark",
+    "chrome-extension",
+    "browser-bridge",
+    "ai-agent"
+  ],
+  "license": "GPL-3.0"
+}

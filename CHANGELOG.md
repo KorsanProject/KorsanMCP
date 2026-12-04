@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] - 2026-12-04
+
+### Added
+
+- Unified MCP server and Chrome extension bridge for Claude, Qwen, Hark, and Google AI Mode.
+- `korsan_prompt` for planning, review, decisions, and code generation with automatic Claude-to-Qwen fallback.
+- `korsan_reply` for continuing provider-aware threads.
+- `korsan_web` for current web answers, citations, and image-aware lookups through Google AI Mode.
+- `korsan_agent` for delegating browser/VM tasks to Hark.
+- `korsan_image` for returning local or remote images as MCP image content.
+- `korsan_status`, `korsan_models`, `korsan_unblock`, and `korsan_stop` operational tools.
+- Local file context and attachment support with size limits and secret-file protections.
+- Install/uninstall scripts for Windows, Linux, and macOS.
+- Experimental Firefox build scripts.
+
+[2.0.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.0.0
