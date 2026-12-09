@@ -1012,40 +1012,47 @@ async function handleRequest(message) {
   replyError(id, -32601, "Method not found: " + method);
 }
 
-const DAEMON = process.argv.includes("--daemon");
+function startServer() {
+  if (!process.argv.includes("--daemon")) {
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    rl.on("line", (line) => {
+      const text = line.trim();
+      if (!text) return;
+      let message;
+      try {
+        message = JSON.parse(text);
+      } catch {
+        send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+        return;
+      }
+      if (!message || typeof message !== "object") return;
+      if (message.id === undefined || message.id === null) return;
+      handleRequest(message).catch((err) => replyError(message.id, -32603, String((err && err.message) || err)));
+    });
 
-if (!DAEMON) {
-  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", (line) => {
-    const text = line.trim();
-    if (!text) return;
-    let message;
-    try {
-      message = JSON.parse(text);
-    } catch {
-      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
-      return;
-    }
-    if (!message || typeof message !== "object") return;
-    if (message.id === undefined || message.id === null) return;
-    handleRequest(message).catch((err) => replyError(message.id, -32603, String((err && err.message) || err)));
-  });
+    rl.on("close", () => {
+      bridge.stop();
+      process.exit(0);
+    });
+  }
 
-  rl.on("close", () => {
-    bridge.stop();
-    process.exit(0);
-  });
+  process.on("uncaughtException", (err) => log("uncaught: " + ((err && err.stack) || err)));
+  process.on("unhandledRejection", (err) => log("unhandled: " + ((err && err.stack) || err)));
+
+  bridgeReadyPromise = bridge.start()
+    .then((role) => {
+      bridgeReady = true;
+      log("ready as " + role + " on port " + PORT);
+    })
+    .catch((err) => {
+      bridgeError = String((err && err.message) || err);
+      log("bridge failed: " + bridgeError);
+    });
 }
 
-process.on("uncaughtException", (err) => log("uncaught: " + ((err && err.stack) || err)));
-process.on("unhandledRejection", (err) => log("unhandled: " + ((err && err.stack) || err)));
-
-bridgeReadyPromise = bridge.start()
-  .then((role) => {
-    bridgeReady = true;
-    log("ready as " + role + " on port " + PORT);
-  })
-  .catch((err) => {
-    bridgeError = String((err && err.message) || err);
-    log("bridge failed: " + bridgeError);
-  });
+if (process.argv[2] === "setup") {
+  const { runSetup } = await import("./setup.mjs");
+  process.exitCode = await runSetup(process.argv.slice(3));
+} else {
+  startServer();
+}
