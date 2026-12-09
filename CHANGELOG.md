@@ -7,12 +7,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-09
+
 ### Added
 
 - Run installation, client configuration, and extension setup with one quick command. Detect the default browser or select a Chromium or Firefox derivative by name or application path.
 - Show the running bridge version and connected extension version and family in `setup doctor --json`.
-- Add commands for agents to find the installed extension, open Chrome's extension page, and read the bridge status as JSON.
-- Let the Linux and macOS installer configure a selected MCP client and open browser extension setup.
+- Add commands for agents to find the installed extension and open the selected browser's extension setup page.
 
 ### Changed
 
@@ -81,6 +82,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.3.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.0
+[2.2.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.2.0
 [2.1.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.2
 [2.1.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.1
 [2.0.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.0.0
