@@ -47,15 +47,15 @@ export class Bridge {
   }
 
   async stop() {
-    if (this.extension) {
-      try { this.extension.close(); } catch {}
-      this.extension = null;
-    }
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(fail("Bridge stopped", "bridge"));
     }
     this.pending.clear();
+    if (this.extension) {
+      try { this.extension.close(); } catch {}
+      this.extension = null;
+    }
     if (!this.server) return;
     await new Promise((resolve) => this.server.close(resolve));
     this.server = null;
@@ -105,7 +105,7 @@ export class Bridge {
         this.pending.delete(id);
         reject(fail("The " + provider + " engine did not answer " + op + " within " + Math.round(timeoutMs / 1000) + "s.", "timeout"));
       }, timeoutMs) : null;
-      this.pending.set(id, { resolve, reject, timer, provider, op });
+      this.pending.set(id, { ws, resolve, reject, timer });
       try {
         ws.send(message);
       } catch (err) {
@@ -261,8 +261,14 @@ export class Bridge {
     }
     this.extension = ws;
     this.log("extension connected");
-    ws.onmessage = (raw) => this._handleExtensionMessage(raw);
+    ws.onmessage = (raw) => this._handleExtensionMessage(ws, raw);
     ws.onclose = () => {
+      for (const [id, entry] of this.pending) {
+        if (entry.ws !== ws) continue;
+        this.pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(fail("The extension disconnected before replying.", "extension"));
+      }
       if (this.extension === ws) {
         this.extension = null;
         this.log("extension disconnected");
@@ -270,12 +276,12 @@ export class Bridge {
     };
   }
 
-  _handleExtensionMessage(raw) {
+  _handleExtensionMessage(ws, raw) {
     let message = null;
     try { message = JSON.parse(String(raw)); } catch { return; }
     if (!message || message.t !== "rpc") return;
     const pending = this.pending.get(message.id);
-    if (!pending) return;
+    if (!pending || pending.ws !== ws) return;
     this.pending.delete(message.id);
     if (pending.timer) clearTimeout(pending.timer);
     if (message.ok) return pending.resolve(message.result);

@@ -24,16 +24,17 @@
   };
 
   let socket = null;
+  let connecting = null;
   let retryTimer = null;
   let retryCount = 0;
   let heartbeat = null;
   let lastError = null;
   let url = "ws://127.0.0.1:" + DEFAULT_PORT + "/extension";
 
-  function send(payload) {
-    if (!socket || socket.readyState !== 1) return false;
+  function send(ws, payload) {
+    if (ws !== socket || ws.readyState !== 1) return false;
     try {
-      socket.send(JSON.stringify(payload));
+      ws.send(JSON.stringify(payload));
       return true;
     } catch (err) {
       lastError = String((err && err.message) || err);
@@ -72,12 +73,12 @@
     }, delay);
   }
 
-  async function handleRpc(message) {
+  async function handleRpc(ws, message) {
     const id = message.id;
     const provider = String(message.provider || "claude");
     const op = String(message.op || "");
     const args = message.args && typeof message.args === "object" ? message.args : {};
-    const reply = (payload) => send(Object.assign({ t: "rpc", id }, payload));
+    const reply = (payload) => send(ws, Object.assign({ t: "rpc", id }, payload));
     const fail = (text, code, extra) => reply({
       ok: false,
       error: Object.assign({ message: String(text || "engine failed"), code: code || "upstream" }, extra || {}),
@@ -108,12 +109,18 @@
     }
   }
 
-  async function connect() {
-    if (socket && (socket.readyState === 0 || socket.readyState === 1)) return status();
+  function connect() {
+    if (connecting) return connecting;
+    if (socket && socket.readyState === 1) return Promise.resolve(status());
     if (retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = null;
     }
+    connecting = openSocket().finally(() => { connecting = null; });
+    return connecting;
+  }
+
+  async function openSocket() {
     await loadUrl();
     let ws;
     try {
@@ -131,11 +138,22 @@
         settled = true;
         resolve(status());
       };
+      const disconnect = (kind, error = null) => {
+        if (socket !== ws) return;
+        socket = null;
+        if (error) lastError = error;
+        clearInterval(heartbeat);
+        heartbeat = null;
+        setBadge(kind);
+        scheduleReconnect();
+        finish();
+      };
       ws.addEventListener("open", () => {
+        if (socket !== ws) return;
         retryCount = 0;
         lastError = null;
         setBadge("ok");
-        send({
+        send(ws, {
           t: "hello",
           name: NAME,
           role: "extension",
@@ -143,34 +161,24 @@
           providers: Object.keys(ENGINES),
         });
         if (heartbeat) clearInterval(heartbeat);
-        heartbeat = setInterval(() => send({ t: "ping" }), 20000);
+        heartbeat = setInterval(() => send(ws, { t: "ping" }), 20000);
         finish();
       });
       ws.addEventListener("message", (event) => {
+        if (socket !== ws) return;
         let message = null;
         try { message = JSON.parse(String(event.data)); } catch { return; }
         if (!message || typeof message !== "object") return;
         if (message.t === "ping") {
-          send({ t: "pong" });
+          send(ws, { t: "pong" });
           return;
         }
-        if (message.t === "rpc") void handleRpc(message);
+        if (message.t === "rpc") void handleRpc(ws, message);
       });
-      ws.addEventListener("close", () => {
-        if (socket === ws) socket = null;
-        if (heartbeat) clearInterval(heartbeat);
-        heartbeat = null;
-        setBadge("idle");
-        scheduleReconnect();
-        finish();
-      });
+      ws.addEventListener("close", () => disconnect("idle"));
       ws.addEventListener("error", () => {
-        lastError = "Could not reach the KorsanMCP bridge at " + url + ".";
-        if (socket === ws) socket = null;
-        setBadge("error");
-        finish();
         // Some Chrome builds do not emit close after a failed connect.
-        scheduleReconnect();
+        disconnect("error", "Could not reach the KorsanMCP bridge at " + url + ".");
       });
     });
   }

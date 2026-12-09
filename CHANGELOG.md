@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Keep one browser connection during startup and reject pending requests promptly when it disconnects.
+- Transfer images up to the documented 20 MB limit and enforce that limit on the received image.
+- Keep Google AI Mode threads on their provider and include attachments on follow-up calls.
+
 ## [2.0.0] - 2026-12-04
 
 ### Added

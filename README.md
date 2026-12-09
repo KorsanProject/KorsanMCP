@@ -107,7 +107,7 @@ Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected provider
 | Tool | Purpose |
 |---|---|
 | `korsan_prompt` | Main tool. Claude (Qwen fallback) for plan/review/code |
-| `korsan_reply` | Continue a thread; provider taken from thread |
+| `korsan_reply` | Continue a Claude, Qwen, or Google AI Mode thread with optional attachments |
 | `korsan_web` | Google AI Mode: current info, sources, images |
 | `korsan_agent` | Hark: agentic AI with VM/browser |
 | `korsan_image` | Return image(s) as MCP image content (URL or local) |
@@ -284,7 +284,7 @@ Windows'ta kurulum başlatıcısıyla:
 | Araç | Ne yapar |
 |---|---|
 | `korsan_prompt` | Ana araç. Claude (Qwen fallback): plan/review/kod |
-| `korsan_reply` | Aynı thread'de devam; sağlayıcı thread'den |
+| `korsan_reply` | Claude, Qwen veya Google AI Mode konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
 | `korsan_web` | Google AI Mode: güncel bilgi, kaynaklar, görseller |
 | `korsan_agent` | Hark: VM/tarayıcılı agentic AI |
 | `korsan_image` | Görseli MCP `image` içeriği olarak verir (URL veya yerel) |
