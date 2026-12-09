@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-09
+
 ### Changed
 
 - Keep the language, research depth, and HTML setting across Google AI Mode follow-ups.
@@ -53,5 +55,6 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.1.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.2
 [2.1.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.1
 [2.0.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.0.0
