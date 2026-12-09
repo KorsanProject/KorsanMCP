@@ -14,7 +14,15 @@ KorsanMCP, yapay zekâ istemcini tarayıcıda oturum açtığın hizmetlere bağ
 Bu isteği bilgisayarında komut çalıştırabilen bir AI kodlama ajanına yapıştır.
 
 ```text
-https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md adresindeki hızlı kurulumu çalıştır, eklentiyi açık tarayıcıma yükle ve bağlantıyı doğrula.
+Bu istemciye KorsanMCP kur. Proje dizininde işletim sistemime uygun komutu çalıştır.
+
+Windows PowerShell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1"))) -Agent
+
+macOS veya Linux
+korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --agent
+
+JSON sonucunu kullan. ready true ise bitir. İstemciyi sadece select_client çıkarsa sor. Yeniden başlatma gerekiyorsa bildir.
 ```
 
 Oturum açtığın tarayıcıyı açık tut. Hızlı kurulum o pencere için Chromium veya Firefox paketini seçer. KorsanMCP zaten kuruluysa `korsan-mcp setup extension --install` yalnızca tarayıcı adımını çalıştırır.

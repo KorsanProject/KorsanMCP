@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -7,11 +8,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
 import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
+import { activeClients } from "./lib/active-client.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
-import { BROWSERS, EXTENSION_DIR as EXTENSION, extensionPlan, runBrowserSetup, selectBrowser } from "./lib/browser-setup.mjs";
+import { BROWSERS, EXTENSION_DIR as EXTENSION, browserSelection, extensionPlan, runBrowserSetup, selectBrowser } from "./lib/browser-setup.mjs";
 
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url));
 const SERVER_NAME = "korsan";
+const LOADED_BROWSER_STATUSES = ["loaded", "already-loaded", "reloaded"];
 const HOME = os.homedir();
 const CONFIG_HOME = process.env.XDG_CONFIG_HOME || path.join(HOME, ".config");
 const CLAUDE_DESKTOP = path.join(
@@ -22,6 +25,7 @@ const CLAUDE_DESKTOP = path.join(
 const OPENCODE = path.join(CONFIG_HOME, "opencode", "opencode.json");
 const COPILOT = path.join(process.env.COPILOT_HOME || path.join(HOME, ".copilot"), "mcp-config.json");
 const CODEX = path.join(process.env.CODEX_HOME || path.join(HOME, ".codex"), "config.toml");
+const CODEX_CLI = process.platform === "win32" ? "codex.exe" : "codex";
 const GROK = path.join(process.env.GROK_HOME || path.join(HOME, ".grok"), "config.toml");
 
 const CLIENTS = {
@@ -205,16 +209,60 @@ export async function writeClientConfig(name, target) {
   return { file, changed: true, backup };
 }
 
+function runCodexMcp(args) {
+  return new Promise((resolve) => {
+    try {
+      execFile(CODEX_CLI, ["mcp", ...args], { timeout: 5000, windowsHide: true, maxBuffer: 131072 },
+        (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+    } catch (error) {
+      resolve({ error });
+    }
+  });
+}
+
+async function configureAgentClient(name, client) {
+  if (client.format !== "toml" && client.file) return await writeClientConfig(name);
+  const manual = { file: client.file ?? null, hint: client.hint, changed: false, snippet: renderClient(name) };
+  if (name !== "codex") return manual;
+
+  const launch = launchSettings();
+  const { stdout, stderr, error } = await runCodexMcp(["get", SERVER_NAME, "--json"]);
+  const missingMessage = "Error: No MCP server named '" + SERVER_NAME + "' found.";
+  const missing = error?.code === 1 && stderr?.split(/\r?\n/).includes(missingMessage);
+  if (missing) {
+    const envArgs = Object.entries(launch.env).flatMap(([key, value]) => ["--env", key + "=" + value]);
+    const args = ["add", SERVER_NAME, ...envArgs, "--", launch.command, ...launch.args];
+    const added = await runCodexMcp(args);
+    return added.error
+      ? { ...manual, reason: "registration_failed", registration_command: [CODEX_CLI, "mcp", ...args] }
+      : { file: client.file, changed: true, backup: null };
+  }
+
+  let existing;
+  try { existing = JSON.parse(stdout); } catch {}
+  if (existing?.name !== SERVER_NAME) return { ...manual, reason: "registration_unavailable" };
+  const transport = existing.transport;
+  if (existing.enabled === true && transport?.type === "stdio" && transport.command === launch.command &&
+      JSON.stringify(transport.args) === JSON.stringify(launch.args) &&
+      Object.entries(launch.env).every(([key, value]) => transport.env?.[key] === value)) {
+    return { file: null, changed: false, backup: null };
+  }
+  return { ...manual, file: null, reason: "existing_registration" };
+}
+
 function parseBrowserOptions(args, allowMode = false) {
-  const options = { browser: "auto" };
+  const options = {};
   for (let i = 0; i < args.length; i += 1) {
     const flag = args[i];
     if (allowMode && !options.mode && ["--install", "--open", "--json"].includes(flag)) {
       options.mode = flag;
+    } else if (!allowMode && flag === "--json") {
+      options.json = true;
     } else if (allowMode && flag === "--current") {
       options.current = true;
     } else if (!allowMode && flag === "--unchanged") {
-      options.unchanged = true;
+      // Accept the flag passed by installers when they reuse the installed files.
+      continue;
     } else if (flag === "--browser" || flag === "--browser-path") {
       const value = args[i + 1];
       if (!value || value.startsWith("--")) throw new Error(flag + " needs a value.");
@@ -227,31 +275,28 @@ function parseBrowserOptions(args, allowMode = false) {
   return options;
 }
 
-async function extensionSetup(option, browser, client) {
+async function extensionSetup(option, { browser, plan, status, action }, client) {
   if (!browser) {
     console.error("Browser setup pending. Bring the browser you want to use to the foreground, then run setup extension --install from its desktop session.");
+    if (option === "--install") await printSetupConnection(client);
     return 1;
   }
-  const plan = await extensionPlan(browser);
+  plan ??= await extensionPlan(browser);
   if (option === "--json") {
     console.log(JSON.stringify(plan, null, 2));
     return 0;
   }
   if (option === "--install" || option === "--open") {
-    const reuse = client?.unchanged && plan.extension_id && isConnected(await readBridgeHealth({ timeoutMs: 200 }), plan);
-    const { status, action } = await runBrowserSetup(browser, plan, option.slice(2), reuse);
-    if (status === "loaded" || status === "already-loaded") {
-      console.log(plan.name + (status === "loaded" ? " loaded in " : " already loaded in ") + browser.name + ".");
+    const loaded = LOADED_BROWSER_STATUSES.includes(status);
+    if (loaded) {
+      const version = status === "loaded" ? "" : " (version " + plan.version + ")";
+      console.log(plan.name + " " + status.replace("-", " ") + " in " + browser.name + version + ".");
       if (plan.temporary) console.log("Run setup extension --install again after restarting " + browser.name + ".");
-      const connected = (reuse && status === "already-loaded") || await verifyConnection(plan);
-      if (connected) console.log("Connection verified at " + HOST + ":" + PORT + ".");
-      if (client?.changed || !connected) {
-        console.log("Start a fresh " + (client?.label || "MCP client") + " session and run korsan_status.");
-      }
-      return 0;
+    } else {
+      printBrowserAction(browser, plan, action, status === "needs-input");
     }
-    printBrowserAction(browser, plan, action, status === "needs-input");
-    return status === "opened" ? 0 : 1;
+    if (option === "--install") await printSetupConnection(client, plan, loaded);
+    return loaded || status === "opened" ? 0 : 1;
   }
   printBrowserAction(browser, plan, "page");
   return 0;
@@ -261,14 +306,48 @@ function isConnected(health, plan) {
   return health?.extension === true && health.extensionFamily === plan.family && health.extensionVersion === plan.version;
 }
 
-async function verifyConnection(plan) {
+async function readSetupHealth(plan, loaded) {
   let health = await readBridgeHealth({ timeoutMs: 200 });
   for (const interval of [100, 200, 400]) {
-    if (!health || isConnected(health, plan)) break;
+    if (!loaded || !health || isConnected(health, plan)) break;
     await delay(interval);
     health = await readBridgeHealth({ timeoutMs: 200 });
   }
-  return isConnected(health, plan);
+  return health;
+}
+
+function versionReport(health, expectedExtensionVersion = VERSION) {
+  const bridge = health?.serverVersion ?? null;
+  const extension = health?.extensionVersion ?? null;
+  return {
+    installed_version: VERSION,
+    bridge_version: bridge,
+    extension_version: extension,
+    client_restart_required: bridge !== null && bridge !== VERSION,
+    extension_version_mismatch: health?.extension === true && extension !== null && extension !== expectedExtensionVersion,
+  };
+}
+
+function printVersions(report, health, clientLabel, startClient) {
+  const bridge = report.bridge_version ?? (health ? "unknown" : "unavailable");
+  const extension = report.extension_version ?? (health?.extension ? "unknown" : "unavailable");
+  console.log("Installed version " + report.installed_version + ", running bridge version " + bridge +
+    ", connected extension version " + extension + ".");
+  if (report.extension_version_mismatch) {
+    console.log("Reload Korsan MCP Bridge in the connected browser to resolve the extension version mismatch.");
+  }
+  if (report.client_restart_required || startClient) {
+    const reason = report.client_restart_required ? "The running bridge version differs from the installed version. " : "";
+    console.log(reason + "Start a fresh " + (clientLabel || "MCP client") + " session and run korsan_status.");
+  }
+}
+
+async function printSetupConnection(client, plan, loaded = false) {
+  const health = await readSetupHealth(plan, loaded);
+  const connected = loaded && isConnected(health, plan);
+  if (connected) console.log("Connection verified at " + HOST + ":" + PORT + ".");
+  const report = versionReport(health, plan?.version);
+  printVersions(report, health, client?.label, client?.changed || (loaded && !connected && !report.extension_version_mismatch));
 }
 
 function printBrowserAction(browser, plan, action, pending = false) {
@@ -277,7 +356,11 @@ function printBrowserAction(browser, plan, action, pending = false) {
   const choose = "select " + plan.select;
   const developer = plan.temporary ? "" : "enable Developer mode, then ";
   const open = action === "page" ? "open " + plan.page + ", then " : "";
-  if (action === "verify") {
+  if (action === "reload") {
+    console.log(location + ", enable Developer mode if needed and click Reload on the " + plan.name + " card (ID " + plan.extension_id + ").");
+  } else if (action === "enable") {
+    console.log(location + ", turn on " + plan.name + " on " + plan.page + ".");
+  } else if (action === "verify") {
     console.log(location + ", check that " + plan.name + " appears on " + plan.page + ". If it is missing, use " + load + " and " + choose + ".");
   } else if (action === "select") {
     console.log(location + ", " + choose + " in the file chooser.");
@@ -292,14 +375,13 @@ async function doctor(json) {
   const extensionPath = health?.extensionFamily === "firefox"
     ? path.join(path.dirname(EXTENSION), "extension-firefox")
     : EXTENSION;
+  const versions = versionReport(health);
   if (json) {
     const report = {
       bridge_address: address,
       bridge_running: Boolean(health),
       extension_connected: health?.extension === true,
-      installed_version: VERSION,
-      bridge_version: health?.serverVersion ?? null,
-      extension_version: health?.extensionVersion ?? null,
+      ...versions,
       extension_family: health?.extensionFamily ?? null,
       server_path: SERVER,
       extension_path: extensionPath,
@@ -310,6 +392,7 @@ async function doctor(json) {
   console.log("Node " + process.versions.node + " at " + process.execPath);
   console.log("Server " + SERVER);
   console.log("Extension " + extensionPath);
+  printVersions(versions, health);
   if (!health) {
     console.error("Bridge unavailable at " + address + ". Start KorsanMCP from an MCP client and check the configured port.");
     return 1;
@@ -327,12 +410,69 @@ function printConfigResult(result) {
   if (result.backup) console.log("Backup " + result.backup);
 }
 
+async function quickReport(name, config, selection, useConnection) {
+  const initialHealth = useConnection ? await readBridgeHealth({ timeoutMs: 200 }) : undefined;
+  const family = initialHealth?.extensionFamily;
+  let expectedVersion;
+  if (initialHealth?.extension === true && ["chromium", "firefox"].includes(family)) {
+    const manifest = family === "firefox" ? "manifest.firefox.json" : "manifest.json";
+    expectedVersion = JSON.parse(await readFile(path.join(EXTENSION, manifest), "utf8")).version;
+  }
+  const existing = expectedVersion !== undefined && isConnected(initialHealth, { family, version: expectedVersion });
+  const setup = existing ? { status: "connected" } : await runBrowserSetup(selection, "install");
+  const browser = setup.browser ?? selection.requested;
+  const plan = setup.plan ?? (browser ? await extensionPlan(browser) : undefined);
+  const loaded = LOADED_BROWSER_STATUSES.includes(setup.status);
+  const health = !setup.browser && initialHealth !== undefined ? initialHealth : await readSetupHealth(plan, loaded);
+  const versions = versionReport(health, plan?.version ?? expectedVersion);
+  const restart = config.changed || health?.serverVersion !== VERSION;
+  const browserAction = existing || loaded ? null : (plan ? setup.action : "choose-browser");
+  const connected = existing || (loaded && isConnected(health, plan));
+  const actions = [];
+  if (config.snippet) actions.push("configure_client");
+  if (browserAction) actions.push("browser_setup");
+  if (restart) actions.push("restart_client");
+  if (!browserAction && versions.extension_version_mismatch) actions.push("reload_extension");
+  if (!actions.length && !connected) actions.push("verify_connection");
+
+  return {
+    ready: actions.length === 0,
+    actions,
+    client: name,
+    config,
+    launch_command: [process.execPath, SERVER],
+    browser: { ...plan, family: plan?.family ?? health?.extensionFamily ?? null, status: setup.status, action: browserAction },
+    extension_connected: health?.extension === true,
+    ...versions,
+    client_restart_required: restart,
+  };
+}
+
 async function quickSetup(name, options) {
+  if (options.json && name === "auto") {
+    const candidates = activeClients();
+    if (candidates.length !== 1) {
+      console.log(JSON.stringify({
+        ready: false,
+        actions: ["select_client"],
+        client: null,
+        client_choices: candidates.length ? candidates : Object.keys(CLIENTS),
+        launch_command: [process.execPath, SERVER],
+      }));
+      return 0;
+    }
+    [name] = candidates;
+  }
   const client = getClient(name);
-  const browser = await selectBrowser(options.browser, options.executable, true);
-  const result = await writeClientConfig(name);
+  const selection = browserSelection(options.browser, options.executable);
+  const result = options.json ? await configureAgentClient(name, client) : await writeClientConfig(name);
+  if (options.json) {
+    console.log(JSON.stringify(await quickReport(name, result, selection, options.browser === undefined)));
+    return 0;
+  }
   printConfigResult(result);
-  await extensionSetup("--install", browser, { label: client.label, changed: result.changed, unchanged: options.unchanged });
+  const setup = await runBrowserSetup(selection, "install");
+  await extensionSetup("--install", setup, { label: client.label, changed: result.changed });
   return 0;
 }
 
@@ -344,7 +484,8 @@ export async function runSetup(args) {
         "Usage: korsan-mcp setup --list",
         "       korsan-mcp setup CLIENT",
         "       korsan-mcp setup CLIENT --write [FILE]",
-        "       korsan-mcp setup quick CLIENT [--browser NAME] [--browser-path FILE]",
+        "       korsan-mcp setup quick CLIENT [--json] [--browser NAME] [--browser-path FILE]",
+        "       korsan-mcp setup quick --json [--browser NAME] [--browser-path FILE]",
         "       korsan-mcp setup extension [--install | --open | --json] [--current] [--browser NAME] [--browser-path FILE]",
         "       korsan-mcp setup extension --list",
         "       korsan-mcp setup instructions",
@@ -365,15 +506,21 @@ export async function runSetup(args) {
       }
       return 0;
     }
-    if (name === "quick" && option) return await quickSetup(option, parseBrowserOptions(args.slice(2)));
+    if (name === "quick" && option) {
+      if (option === "--json") return await quickSetup("auto", parseBrowserOptions(args.slice(1)));
+      return await quickSetup(option, parseBrowserOptions(args.slice(2)));
+    }
     if (name === "extension") {
       if (option === "--list" && args.length === 2) {
         for (const browser of BROWSERS.values()) console.log(browser.id + "\t" + browser.family + "\t" + browser.name);
         return 0;
       }
       const options = parseBrowserOptions(args.slice(1), true);
-      const openOnly = options.current || ["--install", "--open"].includes(options.mode);
-      return await extensionSetup(options.mode, await selectBrowser(options.browser, options.executable, openOnly));
+      if (["--install", "--open"].includes(options.mode)) {
+        const selection = browserSelection(options.browser, options.executable);
+        return await extensionSetup(options.mode, await runBrowserSetup(selection, options.mode.slice(2)));
+      }
+      return await extensionSetup(options.mode, { browser: await selectBrowser(options.browser, options.executable, options.current) });
     }
     if (name === "doctor" && args.length <= 2 && [undefined, "--json"].includes(option)) {
       return await doctor(option === "--json");

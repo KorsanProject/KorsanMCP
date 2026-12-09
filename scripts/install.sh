@@ -13,6 +13,7 @@ BIN_DIR="${KORSAN_BIN_DIR:-$HOME/.local/bin}"
 SOURCE="${KORSAN_SOURCE:-}"
 CLIENT=""
 QUICK=0
+AGENT=0
 BROWSER=""
 BROWSER_PATH=""
 CONFIGURE_CLIENT=0
@@ -28,7 +29,7 @@ usage() {
 KorsanMCP installer
 
 Usage:
-  sh scripts/install.sh [--source PATH|URL] [--client NAME] [--quick] [--browser NAME] [--browser-path FILE]
+  sh scripts/install.sh [--source PATH|URL] [--client NAME] [--quick | --agent] [--browser NAME] [--browser-path FILE]
   sh scripts/install.sh [--source PATH|URL] [--client NAME] [--configure-client] [--open-extension-setup]
 
 Options:
@@ -37,6 +38,7 @@ Options:
                       GitHub archive of KORSAN_REPO/KORSAN_REF.
   --client NAME       Print the configuration for this MCP client after installation.
   --quick             Configure the client and set up the extension in the open browser.
+  --agent             Detect the active client and return quick setup as JSON. Use --client to override.
   --browser NAME      Browser profile or family (default: auto).
   --browser-path FILE Absolute application path for a nonstandard install.
   --configure-client  Write the selected MCP client configuration.
@@ -77,6 +79,11 @@ while [ "$#" -gt 0 ]; do
       QUICK=1
       shift
       ;;
+    --agent)
+      AGENT=1
+      QUICK=1
+      shift
+      ;;
     --browser)
       [ "$#" -ge 2 ] && [ -n "$2" ] || err "--browser needs a name"
       BROWSER="$2"
@@ -101,6 +108,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$AGENT" -eq 1 ] && [ -z "$CLIENT" ]; then CLIENT=auto; fi
 if [ "$QUICK" -eq 1 ] && [ -z "$CLIENT" ]; then
   err "--quick requires --client"
 fi
@@ -118,6 +126,23 @@ command -v node >/dev/null 2>&1 || err "Node.js 20+ is required: https://nodejs.
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || err "could not run node"
 [ "$NODE_MAJOR" -ge 20 ] 2>/dev/null || err "Node.js 20+ is required (found $(node -v 2>/dev/null || echo unknown))."
 
+APP_DIR="$INSTALL_ROOT/app"
+LAUNCHER="$BIN_DIR/korsan-mcp"
+
+installed_app() {
+  [ ! -L "$APP_DIR" ] && [ -f "$APP_DIR/mcp/server.mjs" ] && [ -f "$APP_DIR/mcp/setup.mjs" ] &&
+    [ -f "$APP_DIR/extension/manifest.json" ] && [ -x "$LAUNCHER" ] &&
+    { [ "$AGENT" -eq 0 ] || { [ -f "$APP_DIR/mcp/agent-setup.mjs" ] && [ -f "$APP_DIR/mcp/lib/active-client.mjs" ]; }; }
+}
+
+run_quick_setup() {
+  if [ "$AGENT" -eq 1 ]; then
+    node "$APP_DIR/mcp/agent-setup.mjs" "$CLIENT" "$@"
+  else
+    node "$APP_DIR/mcp/server.mjs" setup quick "$CLIENT" "$@"
+  fi
+}
+
 SCRIPT_DIR=""
 case "$0" in
   */*) SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" || SCRIPT_DIR="" ;;
@@ -125,14 +150,16 @@ esac
 if [ -z "$SOURCE" ] && [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/../mcp/server.mjs" ]; then
   SOURCE="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 fi
+if [ "$AGENT" -eq 1 ] && [ -z "$SOURCE" ] && [ -z "${KORSAN_REPO:-}${KORSAN_REF:-}" ] && installed_app; then
+  run_quick_setup "$@"
+  exit 0
+fi
 if [ -z "$SOURCE" ]; then
   SOURCE="https://github.com/${DEFAULT_REPO}/archive/${DEFAULT_REF}.tar.gz"
 fi
 
 TMP_DIR="$(mktemp -d)"
 STAGE=""
-APP_DIR="$INSTALL_ROOT/app"
-LAUNCHER="$BIN_DIR/korsan-mcp"
 SOURCE_RECORD="$APP_DIR/.source-etag"
 SOURCE_TAG=""
 cleanup() {
@@ -166,8 +193,7 @@ find_root() {
 }
 
 installed_tag() {
-  [ ! -L "$APP_DIR" ] && [ -f "$APP_DIR/mcp/server.mjs" ] && [ -f "$APP_DIR/mcp/setup.mjs" ] && [ -f "$APP_DIR/extension/manifest.json" ] &&
-    [ -x "$LAUNCHER" ] && [ -f "$SOURCE_RECORD" ] || return 0
+  installed_app && [ -f "$SOURCE_RECORD" ] || return 0
   {
     IFS= read -r cached_url && IFS= read -r cached_etag && [ "$cached_url" = "$SOURCE" ] || return 0
     printf '%s\n' "$cached_etag" | LC_ALL=C grep -E '^(W/)?"[!#-~]{1,250}"$' || :
@@ -191,9 +217,11 @@ case "$SOURCE" in
       etag="$(installed_tag)"
       code="$(request_archive "$etag")"
       if [ "$code" = 304 ] && [ -n "$etag" ] && [ "$(installed_tag)" = "$etag" ]; then
-        say "$APP_NAME source is unchanged. Using the installed files."
-        say "  Launcher:  $LAUNCHER"
-        node "$APP_DIR/mcp/server.mjs" setup quick "$CLIENT" --unchanged "$@"
+        if [ "$AGENT" -eq 0 ]; then
+          say "$APP_NAME source is unchanged. Using the installed files."
+          say "  Launcher:  $LAUNCHER"
+        fi
+        run_quick_setup --unchanged "$@"
         exit 0
       fi
       if [ "$code" = 304 ]; then code="$(request_archive '')"; fi
@@ -237,12 +265,18 @@ for item in mcp shared extension bin package.json README.md README.tr.md INSTALL
   fi
 done
 [ -f "$STAGE/mcp/server.mjs" ] && [ -f "$STAGE/extension/manifest.json" ] || err "the staged source is missing the server or browser extension"
+if [ "$AGENT" -eq 1 ] && [ ! -f "$STAGE/mcp/agent-setup.mjs" ]; then
+  err "this source version does not support --agent"
+fi
+if [ "$AGENT" -eq 1 ] && [ "$CLIENT" = auto ] && [ ! -f "$STAGE/mcp/lib/active-client.mjs" ]; then
+  err "this source version requires an explicit --client for agent setup"
+fi
 if [ -f "$APP_DIR/extension-firefox/manifest.json" ] && [ -f "$STAGE/mcp/lib/browser-setup.mjs" ]; then
   node "$STAGE/mcp/server.mjs" setup extension --browser firefox --json >/dev/null ||
     err "could not prepare the Firefox-based extension"
 fi
 VERSION="$(node -p 'require(process.argv[1]).version' "$STAGE/package.json")" || err "invalid package metadata"
-if [ -n "$CLIENT" ]; then
+if [ -n "$CLIENT" ] && { [ "$AGENT" -eq 0 ] || [ "$CLIENT" != auto ]; }; then
   case "$CLIENT" in -*|doctor|extension|instructions|quick) err "invalid client profile: $CLIENT" ;; esac
   [ -f "$STAGE/mcp/setup.mjs" ] || err "this source version has no client setup command"
   node "$STAGE/mcp/server.mjs" setup "$CLIENT" >/dev/null || err "invalid client profile: $CLIENT"
@@ -273,10 +307,12 @@ quoted_server="$(printf '%s' "$SERVER" | sed "s/'/'\\\\''/g")"
 printf '%s\n' '#!/usr/bin/env sh' "exec node '$quoted_server' \"\$@\"" > "$LAUNCHER"
 chmod +x "$LAUNCHER"
 
-say "$APP_NAME $VERSION installed."
-say "  Launcher:  $LAUNCHER"
+if [ "$AGENT" -eq 0 ]; then
+  say "$APP_NAME $VERSION installed."
+  say "  Launcher:  $LAUNCHER"
+fi
 if [ "$QUICK" -eq 1 ]; then
-  node "$SERVER" setup quick "$CLIENT" "$@"
+  run_quick_setup "$@"
   exit 0
 fi
 if [ "$OPEN_EXTENSION_SETUP" -eq 1 ]; then

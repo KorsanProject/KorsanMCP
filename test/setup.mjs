@@ -6,10 +6,12 @@ import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { BROWSERS, EXTENSION_DIR, extensionPlan, pickOpenBrowser, selectBrowser } from "../mcp/lib/browser-setup.mjs";
 import { renderClient, runSetup, writeClientConfig } from "../mcp/setup.mjs";
+import { VERSION } from "../shared/protocol.mjs";
 
 const server = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
 
@@ -17,6 +19,25 @@ async function configFile(context, name = "mcp.json") {
   const dir = await mkdtemp(path.join(os.tmpdir(), "korsan-setup-"));
   context.after(() => rm(dir, { recursive: true, force: true }));
   return path.join(dir, name);
+}
+
+function mockBridgeHealth(context, getHealth) {
+  return context.mock.method(http, "get", (options, callback) => {
+    const request = new EventEmitter();
+    request.destroy = () => {};
+    const health = getHealth();
+    queueMicrotask(() => {
+      if (!health) {
+        request.emit("error", new Error("Bridge unavailable"));
+        return;
+      }
+      const response = Object.assign(new EventEmitter(), { statusCode: 200, setEncoding() {} });
+      callback(response);
+      response.emit("data", JSON.stringify({ ok: true, name: "korsan-mcp-bridge", ...health }));
+      response.emit("end");
+    });
+    return request;
+  });
 }
 
 test("setup generates commands for standard, editor, OpenCode, and Codex configurations", () => {
@@ -122,7 +143,7 @@ test("setup detects an unlisted Gecko fork and accepts an explicit executable fo
   assert.equal(await pickOpenBrowser([{ ...window, product: "Thunderbird" }]), null);
 });
 
-test("extension-only setup targets the open window and reports a pending chooser", { skip: process.platform !== "win32" }, async (context) => {
+test("Windows setup targets the requested browser and reports extension reload and chooser results", { skip: process.platform !== "win32" }, async (context) => {
   const root = path.dirname(await configFile(context));
   const configDir = path.join(root, "opencode");
   const config = path.join(configDir, "opencode.json");
@@ -131,6 +152,7 @@ test("extension-only setup targets the open window and reports a pending chooser
   await writeFile(config, original);
   const log = context.mock.method(console, "log", () => {});
   const error = context.mock.method(console, "error", () => {});
+  const output = () => log.mock.calls.map((call) => call.arguments[0]).join("\n");
   const previousConfigHome = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = root;
   let setup;
@@ -140,49 +162,71 @@ test("extension-only setup targets the open window and reports a pending chooser
     else process.env.XDG_CONFIG_HOME = previousConfigHome;
   }
 
-  let windows = [{ executable: path.join(root, "chrome.exe"), product: "Google Chrome", window: "12", pid: 34, foreground: true }];
+  const chrome = { executable: path.join(root, "chrome.exe"), product: "Google Chrome", window: "12", pid: 34 };
+  const terminal = { executable: path.join(root, "WindowsTerminal.exe"), product: "Windows Terminal", window: "56", pid: 78, foreground: true };
+  let windows = [terminal, chrome];
   let status = { status: "loaded", action: "" };
   let blocked = false;
-  let family = "chromium";
-  const manifest = JSON.parse(await readFile(path.join(EXTENSION_DIR, "manifest.json"), "utf8"));
-  context.mock.method(http, "get", (options, callback) => {
-    const request = new EventEmitter();
-    request.destroy = () => {};
-    const response = Object.assign(new EventEmitter(), { statusCode: 200, setEncoding() {} });
-    queueMicrotask(() => {
-      callback(response);
-      response.emit("data", JSON.stringify({
-        ok: true, name: "korsan-mcp-bridge", extension: true, extensionFamily: family, extensionVersion: manifest.version,
-      }));
-      response.emit("end");
-    });
-    return request;
-  });
+  let health = null;
+  const plan = await extensionPlan(BROWSERS.get("chrome"));
+  const requests = [];
+  const readHealth = mockBridgeHealth(context, () => health);
   const exec = context.mock.method(childProcess, "execFile", (command, args, options, callback) => {
     if (blocked) throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
-    const response = args.includes("list") ? windows : status;
-    queueMicrotask(() => callback(null, JSON.stringify(response), ""));
+    const stdout = new PassThrough();
+    const list = JSON.stringify(windows) + "\r\n";
+    let input = "";
+    const stdin = new Writable({
+      write(chunk, encoding, done) { input += chunk.toString(); done(); },
+      final(done) {
+        requests.push(input ? JSON.parse(input) : null);
+        const response = input ? JSON.stringify(status) + "\r\n" : "";
+        stdout.end(response);
+        done();
+        callback(null, list + response, "");
+      },
+    });
+    queueMicrotask(() => {
+      stdout.write(list.slice(0, 5));
+      stdout.write(list.slice(5));
+    });
+    return { stdin, stdout };
   });
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
 
-  assert.equal(await setup.runSetup(["extension", "--install"]), 0);
-  assert.match(log.mock.calls.at(-1).arguments[0], /^Connection verified/);
-  const calls = exec.mock.calls.map((call) => call.arguments.slice(0, 2));
-  const [[finder, finderArgs], [helper, helperArgs]] = calls;
-  assert.equal(calls.length, 2);
-  assert.equal(finder, "powershell.exe");
-  assert.deepEqual(finderArgs.slice(-2), ["-Mode", "list"]);
-  assert.equal(helper, finder);
-  assert.deepEqual(helperArgs.slice(-14), ["-Mode", "install", "-Window", "12", "-BrowserProcess", "34", "-Page", "chrome://extensions/", "-Selection", EXTENSION_DIR, "-Family", "chromium", "-ExtensionName", "Korsan MCP Bridge"]);
+  assert.equal(await setup.runSetup(["extension", "--install", "--browser", "chrome"]), 0);
+  assert.match(output(), /Korsan MCP Bridge loaded in Google Chrome/);
+  assert.match(output(), /Start a fresh MCP client session/);
+  assert.equal(exec.mock.callCount(), 1);
+  const [helper, helperArgs] = exec.mock.calls[0].arguments;
+  assert.equal(helper, "powershell.exe");
+  assert.deepEqual(helperArgs.slice(-3), ["-Mode", "install", "-PickWindow"]);
+  assert.deepEqual(requests[0], {
+    window: "12", pid: 34, page: "chrome://extensions/", selection: EXTENSION_DIR, family: "chromium",
+    name: "Korsan MCP Bridge", extensionId: plan.extension_id, version: plan.version,
+  });
 
+  log.mock.resetCalls();
   status = { status: "needs-input", action: "select" };
   assert.equal(await setup.runSetup(["extension", "--install"]), 1);
-  assert.equal(log.mock.calls.at(-1).arguments[0], "Browser setup pending. In the open Google Chrome window, select " + EXTENSION_DIR + " in the file chooser.");
+  assert.ok(output().includes("Browser setup pending. In the open Google Chrome window, select " + EXTENSION_DIR + " in the file chooser."));
+
+  log.mock.resetCalls();
+  status = { status: "needs-input", action: "reload" };
+  assert.equal(await setup.runSetup(["extension", "--install"]), 1);
+  assert.match(output(), /Browser setup pending.*click Reload on the Korsan MCP Bridge card/);
+  assert.ok(output().includes(plan.extension_id));
+  assert.doesNotMatch(output(), /Load unpacked/);
+
   windows = [];
   assert.equal(await setup.runSetup(["extension", "--install"]), 1);
   assert.match(error.mock.calls.at(-1).arguments[0], /Browser setup pending/);
-  assert.equal(exec.mock.callCount(), 5);
+  assert.equal(exec.mock.callCount(), 4);
+  assert.equal(requests.at(-1), null);
+  assert.equal(await setup.runSetup(["quick", "opencode", "--browser", "missing-browser"]), 1);
+  assert.match(error.mock.calls.at(-1).arguments[0], /Unknown browser missing-browser/);
+  assert.equal(exec.mock.callCount(), 4);
   assert.equal(await readFile(config, "utf8"), original);
   blocked = true;
   assert.equal(await setup.runSetup(["quick", "opencode"]), 0);
@@ -191,19 +235,223 @@ test("extension-only setup targets the open window and reports a pending chooser
   assert.deepEqual(updated.mcp.servers.korsan.command, [process.execPath, server]);
 
   blocked = false;
-  windows = [{ executable: path.join(root, "chrome.exe"), product: "Google Chrome", window: "12", pid: 34, foreground: true }];
-  status = { status: "already-loaded", action: "" };
-  const plan = await extensionPlan(BROWSERS.get("chrome"));
-  assert.equal(await setup.runSetup(["quick", "opencode", "--unchanged"]), 0);
-  const reuseArgs = exec.mock.calls.at(-1).arguments[1];
-  assert.deepEqual(reuseArgs.slice(-4), ["-ExistingId", plan.extension_id, "-ExtensionVersion", manifest.version]);
-  assert.match(log.mock.calls.at(-2).arguments[0], /already loaded in Google Chrome/);
-  assert.match(log.mock.calls.at(-1).arguments[0], /^Connection verified/);
+  windows = [terminal, chrome];
+  log.mock.resetCalls();
+  status = { status: "reloaded", action: "" };
+  health = { serverVersion: "2.3.0", extension: true, extensionFamily: "chromium", extensionVersion: plan.version };
+  assert.equal(await setup.runSetup(["quick", "opencode"]), 0);
+  assert.equal(requests.at(-1).extensionId, plan.extension_id);
+  assert.equal(requests.at(-1).version, plan.version);
+  assert.match(output(), /Already configured/);
+  assert.ok(output().includes("reloaded in Google Chrome (version " + plan.version + ")"));
+  assert.match(output(), /Connection verified/);
+  assert.ok(output().includes("Installed version " + VERSION + ", running bridge version 2.3.0, connected extension version " + plan.version));
+  assert.match(output(), /Start a fresh OpenCode session/);
 
-  family = "firefox";
-  status = { status: "needs-input", action: "select" };
+  log.mock.resetCalls();
+  status = { status: "already-loaded", action: "" };
+  health.serverVersion = VERSION;
   assert.equal(await setup.runSetup(["quick", "opencode", "--unchanged"]), 0);
-  assert.ok(!exec.mock.calls.at(-1).arguments[1].includes("-ExistingId"));
+  assert.equal(requests.at(-1).extensionId, plan.extension_id);
+  assert.equal(requests.at(-1).version, plan.version);
+  assert.match(output(), /already loaded in Google Chrome/);
+  assert.match(output(), /Connection verified/);
+  assert.doesNotMatch(output(), /Start a fresh/);
+
+  status = { status: "opened", action: "developer" };
+  assert.equal(await setup.runSetup(["extension", "--open", "--browser", "chrome"]), 0);
+  assert.deepEqual(exec.mock.calls.at(-1).arguments[1].slice(-3), ["-Mode", "open", "-PickWindow"]);
+  assert.ok(!Object.hasOwn(requests.at(-1), "extensionId"));
+
+  const shellCalls = exec.mock.callCount();
+  const healthCalls = readHealth.mock.callCount();
+  log.mock.resetCalls();
+  error.mock.resetCalls();
+  assert.equal(await setup.runSetup(["quick", "opencode", "--json"]), 0);
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(error.mock.callCount(), 0);
+  let report = JSON.parse(output());
+  assert.equal(report.ready, true);
+  assert.deepEqual(report.actions, []);
+  assert.equal(report.browser.status, "connected");
+  assert.deepEqual(report.launch_command, [process.execPath, server]);
+  assert.equal(exec.mock.callCount(), shellCalls);
+  assert.equal(readHealth.mock.callCount(), healthCalls + 1);
+
+  health.serverVersion = "2.3.0";
+  log.mock.resetCalls();
+  assert.equal(await setup.runSetup(["quick", "opencode", "--json"]), 0);
+  report = JSON.parse(output());
+  assert.equal(report.ready, false);
+  assert.deepEqual(report.actions, ["restart_client"]);
+  assert.equal(report.client_restart_required, true);
+  assert.equal(exec.mock.callCount(), shellCalls);
+
+  health.serverVersion = VERSION;
+  status = { status: "needs-input", action: "reload" };
+  log.mock.resetCalls();
+  assert.equal(await setup.runSetup(["quick", "opencode", "--json", "--browser", "chrome"]), 0);
+  report = JSON.parse(output());
+  assert.deepEqual(report.actions, ["browser_setup"]);
+  assert.equal(report.browser.action, "reload");
+  assert.equal(report.browser.page, plan.page);
+  assert.equal(report.browser.select, EXTENSION_DIR);
+  assert.equal(requests.at(-1).window, chrome.window);
+  assert.equal(exec.mock.callCount(), shellCalls + 1);
+
+  windows = [];
+  log.mock.resetCalls();
+  assert.equal(await setup.runSetup(["quick", "opencode", "--json", "--browser", "chrome"]), 0);
+  report = JSON.parse(output());
+  assert.equal(report.browser.action, "page");
+  assert.equal(report.browser.select, EXTENSION_DIR);
+});
+
+test("quick JSON includes the configuration snippet for clients that require registration", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  mockBridgeHealth(context, () => ({
+    serverVersion: VERSION, extension: true, extensionFamily: "chromium", extensionVersion: VERSION,
+  }));
+
+  assert.equal(await runSetup(["quick", "grok", "--json"]), 0);
+  assert.equal(log.mock.callCount(), 1);
+  const report = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(report.ready, false);
+  assert.deepEqual(report.actions, ["configure_client"]);
+  assert.equal(report.config.snippet, renderClient("grok"));
+  assert.equal(report.config.changed, false);
+});
+
+test("agent quick setup detects Codex, registers Korsan once and preserves an existing entry", async (context) => {
+  const markers = ["CODEX_THREAD_ID", "CLAUDECODE", "OPENCODE", "GEMINI_CLI", "CURSOR_AGENT"];
+  for (const marker of markers) {
+    const previous = process.env[marker];
+    context.after(() => {
+      if (previous === undefined) delete process.env[marker];
+      else process.env[marker] = previous;
+    });
+    delete process.env[marker];
+  }
+  process.env.CODEX_THREAD_ID = "test-thread";
+
+  const log = context.mock.method(console, "log", () => {});
+  const readHealth = mockBridgeHealth(context, () => ({
+    serverVersion: VERSION, extension: true, extensionFamily: "chromium", extensionVersion: VERSION,
+  }));
+  let entry = null;
+  let blocked = false;
+  let denied = false;
+  const exec = context.mock.method(childProcess, "execFile", (command, args, options, callback) => {
+    assert.equal(command, process.platform === "win32" ? "codex.exe" : "codex");
+    if (blocked) throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
+    if (args[1] === "get") {
+      assert.deepEqual(args, ["mcp", "get", "korsan", "--json"]);
+      queueMicrotask(() => {
+        if (entry) callback(null, JSON.stringify(entry), "");
+        else callback(Object.assign(new Error("missing"), { code: 1 }), "", "Error: No MCP server named 'korsan' found.\r\n");
+      });
+      return;
+    }
+    assert.deepEqual(args.slice(0, 3), ["mcp", "add", "korsan"]);
+    const sep = args.indexOf("--");
+    assert.deepEqual(args.slice(sep + 1), [process.execPath, server]);
+    if (denied) {
+      queueMicrotask(() => callback(Object.assign(new Error("access denied"), { code: 1 }), "", "Error: access denied"));
+      return;
+    }
+    const variables = args.slice(3, sep).filter((item) => item !== "--env");
+    const env = Object.fromEntries(variables.map((item) => [item.slice(0, item.indexOf("=")), item.slice(item.indexOf("=") + 1)]));
+    entry = { name: "korsan", enabled: true, transport: { type: "stdio", command: process.execPath, args: [server], env } };
+    queueMicrotask(() => callback(null, "Added Korsan", ""));
+  });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  const output = () => JSON.parse(log.mock.calls.at(-1).arguments[0]);
+
+  assert.equal(await runSetup(["quick", "--json"]), 0);
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(output().client, "codex");
+  assert.equal(output().config.changed, true);
+  assert.deepEqual(output().actions, ["restart_client"]);
+  assert.equal(exec.mock.callCount(), 2);
+
+  assert.equal(await runSetup(["quick", "--json"]), 0);
+  assert.equal(output().ready, true);
+  assert.equal(output().config.changed, false);
+  assert.equal(exec.mock.callCount(), 3);
+
+  entry = { ...entry, transport: { type: "streamable_http", url: "https://example.com/mcp" } };
+  assert.equal(await runSetup(["quick", "--json"]), 0);
+  assert.equal(output().config.reason, "existing_registration");
+  assert.deepEqual(output().actions, ["configure_client"]);
+  assert.equal(exec.mock.callCount(), 4);
+
+  entry = null;
+  denied = true;
+  assert.equal(await runSetup(["quick", "--json"]), 0);
+  assert.equal(output().config.reason, "registration_failed");
+  assert.deepEqual(output().config.registration_command.slice(-3), ["--", process.execPath, server]);
+  assert.deepEqual(output().actions, ["configure_client"]);
+  assert.equal(exec.mock.callCount(), 6);
+
+  blocked = true;
+  assert.equal(await runSetup(["quick", "--json"]), 0);
+  assert.equal(output().config.reason, "registration_unavailable");
+  assert.deepEqual(output().actions, ["configure_client"]);
+  assert.equal(exec.mock.callCount(), 7);
+
+  process.env.OPENCODE = "1";
+  const healthCalls = readHealth.mock.callCount();
+  assert.equal(await runSetup(["quick", "--json"]), 0);
+  assert.deepEqual(output().actions, ["select_client"]);
+  assert.deepEqual(output().client_choices, ["codex", "opencode"]);
+  assert.equal(readHealth.mock.callCount(), healthCalls);
+  assert.equal(exec.mock.callCount(), 7);
+
+  assert.equal(await runSetup(["quick", "codex", "--json"]), 0);
+  assert.equal(output().client, "codex");
+  assert.equal(exec.mock.callCount(), 8);
+});
+
+test("doctor reports bridge and extension version mismatches independently of connectivity", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  const error = context.mock.method(console, "error", () => {});
+  const output = () => log.mock.calls.map((call) => call.arguments[0]).join("\n");
+  const report = () => JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  let health = { serverVersion: "2.3.0", extension: true, extensionFamily: "chromium", extensionVersion: VERSION };
+  mockBridgeHealth(context, () => health);
+
+  assert.equal(await runSetup(["doctor", "--json"]), 0);
+  assert.equal(report().extension_connected, true);
+  assert.equal(report().installed_version, VERSION);
+  assert.equal(report().bridge_version, "2.3.0");
+  assert.equal(report().extension_version, VERSION);
+  assert.equal(report().client_restart_required, true);
+  assert.equal(report().extension_version_mismatch, false);
+
+  log.mock.resetCalls();
+  assert.equal(await runSetup(["doctor"]), 0);
+  assert.ok(output().includes("Installed version " + VERSION + ", running bridge version 2.3.0, connected extension version " + VERSION));
+  assert.match(output(), /Start a fresh MCP client session/);
+
+  health = { ...health, serverVersion: VERSION, extensionVersion: "2.3.1" };
+  assert.equal(await runSetup(["doctor", "--json"]), 0);
+  assert.equal(report().client_restart_required, false);
+  assert.equal(report().extension_version_mismatch, true);
+
+  log.mock.resetCalls();
+  assert.equal(await runSetup(["doctor"]), 0);
+  assert.match(output(), /Reload Korsan MCP Bridge in the connected browser/);
+  assert.doesNotMatch(output(), /Start a fresh/);
+
+  health = null;
+  assert.equal(await runSetup(["doctor", "--json"]), 1);
+  assert.equal(report().bridge_version, null);
+  assert.equal(report().extension_version, null);
+  assert.equal(report().client_restart_required, false);
+  assert.equal(report().extension_version_mismatch, false);
+  assert.equal(await runSetup(["doctor"]), 1);
+  assert.match(error.mock.calls.at(-1).arguments[0], /Bridge unavailable/);
 });
 
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, cp, mkdtemp, readFile, readdir, readlink, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 export const EXTENSION_DIR = fileURLToPath(new URL("../../extension", import.meta.url));
@@ -114,17 +115,31 @@ export const BROWSERS = new Map(Object.entries({ chromium, firefox }).flatMap(([
   }]),
 ));
 
-async function readCommand(command, args, timeout = 1500) {
-  try {
-    return await new Promise((resolve, reject) => {
-      execFile(command, args, { timeout, windowsHide: true, maxBuffer: 131072 }, (err, stdout) => {
-        if (err) reject(err);
-        else resolve(stdout.trim());
+async function readCommand(command, args, timeout = 1500, chooseWindow) {
+  let selection;
+  const output = await new Promise((resolve) => {
+    let child;
+    try {
+      child = execFile(command, args, { timeout, windowsHide: true, maxBuffer: 131072 }, (err, stdout) => {
+        resolve(err ? "" : stdout.trim());
       });
+    } catch {
+      resolve("");
+      return;
+    }
+    if (!chooseWindow || !child.stdin || !child.stdout) return;
+    child.stdin.on("error", () => {});
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.once("line", (line) => {
+      selection = chooseWindow(arrayFromJson(line));
+      selection.then(
+        (request) => child.stdin.end(request ? JSON.stringify(request) + "\n" : ""),
+        () => child.stdin.end(),
+      );
     });
-  } catch {
-    return "";
-  }
+  });
+  await selection;
+  return output;
 }
 
 const compact = (value) => value.toLowerCase().normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "");
@@ -237,35 +252,53 @@ function matchesExecutable(actual, requested) {
   return actual === resolved;
 }
 
-export async function runBrowserSetup(browser, plan, mode, reuse = false) {
-  if (process.platform !== "win32" || !browser.window || !browser.pid) return { status: "needs-input", action: "page" };
-  const existing = reuse && plan.extension_id ? ["-ExistingId", plan.extension_id, "-ExtensionVersion", plan.version] : [];
-  const response = await readCommand("powershell.exe", [...windowsPowerShell,
-    "-Mode", mode, "-Window", String(browser.window), "-BrowserProcess", String(browser.pid),
-    "-Page", plan.page, "-Selection", plan.select, "-Family", plan.family, "-ExtensionName", plan.name, ...existing,
-  ], mode === "open" ? 6500 : 18000);
+export async function runBrowserSetup({ requested, executable }, mode) {
+  let browser;
+  let plan;
+  let result = { status: "needs-input", action: "page" };
+  if (process.platform !== "win32") {
+    browser = await pickOpenBrowser(await openWindows(), requested, executable);
+    return { browser, ...result };
+  }
+  // Keep the desktop helper alive between enumerating and operating on the selected window.
+  const response = await readCommand("powershell.exe", [...windowsPowerShell, "-Mode", mode, "-PickWindow"],
+    mode === "open" ? 6500 : 20000, async (windows) => {
+      browser = await pickOpenBrowser(windows, requested, executable);
+      if (!browser) return;
+      plan = await extensionPlan(browser);
+      return {
+        window: String(browser.window), pid: browser.pid, page: plan.page, selection: plan.select,
+        family: plan.family, name: plan.name,
+        ...(mode === "install" && plan.extension_id ? { extensionId: plan.extension_id, version: plan.version } : {}),
+      };
+    });
   try {
-    const result = JSON.parse(response);
-    if (["loaded", "already-loaded", "opened", "needs-input"].includes(result.status)) return result;
+    const reply = JSON.parse(response.split(/\r?\n/).at(-1));
+    if (["loaded", "already-loaded", "reloaded", "opened", "needs-input"].includes(reply?.status)) result = reply;
   } catch {
     // The desktop can be unavailable to a non-interactive process.
   }
-  return { status: "needs-input", action: "page" };
+  return { browser, plan, ...result };
 }
 
-export async function selectBrowser(name = "auto", executable, openOnly = false) {
+export function browserSelection(name = "auto", executable) {
   const id = name.toLowerCase();
   if (executable && (id === "auto" || !path.isAbsolute(executable))) {
     throw new Error("--browser-path requires a browser name or family and an absolute application path.");
   }
-  const browser = id === "auto" ? null : BROWSERS.get(id) || [...BROWSERS.values()].find((entry) => entry.name.toLowerCase() === id);
-  if (id !== "auto" && !browser) {
+  const requested = id === "auto" ? null : BROWSERS.get(id) || [...BROWSERS.values()].find((entry) => entry.name.toLowerCase() === id);
+  if (id !== "auto" && !requested) {
     throw new Error("Unknown browser " + name + ". Use setup extension --list or choose chromium or firefox with --browser-path.");
   }
-  if (openOnly || id === "auto") {
-    return await pickOpenBrowser(await openWindows(), browser, executable);
+  return { requested, executable };
+}
+
+export async function selectBrowser(name, executable, openOnly = false) {
+  const { requested } = browserSelection(name, executable);
+  if (openOnly || !requested) {
+    return await pickOpenBrowser(await openWindows(), requested, executable);
   }
-  return { ...browser, executable };
+  return { ...requested, executable };
 }
 
 async function firefoxDirectory(source) {
