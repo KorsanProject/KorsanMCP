@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -61,6 +63,8 @@ test("setup extension reports the exact folder and manifest for the browser choo
   assert.equal(plan.page, "chrome://extensions/");
   const manifest = JSON.parse(await readFile(plan.manifest, "utf8"));
   assert.equal(plan.name, manifest.name);
+  assert.equal(plan.version, manifest.version);
+  if (process.platform === "win32") assert.match(plan.extension_id, /^[a-p]{32}$/);
   assert.equal(plan.family, "chromium");
   assert.equal(plan.select, plan.directory);
 });
@@ -139,6 +143,21 @@ test("extension-only setup targets the open window and reports a pending chooser
   let windows = [{ executable: path.join(root, "chrome.exe"), product: "Google Chrome", window: "12", pid: 34, foreground: true }];
   let status = { status: "loaded", action: "" };
   let blocked = false;
+  let family = "chromium";
+  const manifest = JSON.parse(await readFile(path.join(EXTENSION_DIR, "manifest.json"), "utf8"));
+  context.mock.method(http, "get", (options, callback) => {
+    const request = new EventEmitter();
+    request.destroy = () => {};
+    const response = Object.assign(new EventEmitter(), { statusCode: 200, setEncoding() {} });
+    queueMicrotask(() => {
+      callback(response);
+      response.emit("data", JSON.stringify({
+        ok: true, name: "korsan-mcp-bridge", extension: true, extensionFamily: family, extensionVersion: manifest.version,
+      }));
+      response.emit("end");
+    });
+    return request;
+  });
   const exec = context.mock.method(childProcess, "execFile", (command, args, options, callback) => {
     if (blocked) throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
     const response = args.includes("list") ? windows : status;
@@ -148,6 +167,7 @@ test("extension-only setup targets the open window and reports a pending chooser
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
 
   assert.equal(await setup.runSetup(["extension", "--install"]), 0);
+  assert.match(log.mock.calls.at(-1).arguments[0], /^Connection verified/);
   const calls = exec.mock.calls.map((call) => call.arguments.slice(0, 2));
   const [[finder, finderArgs], [helper, helperArgs]] = calls;
   assert.equal(calls.length, 2);
@@ -169,6 +189,21 @@ test("extension-only setup targets the open window and reports a pending chooser
   assert.match(error.mock.calls.at(-1).arguments[0], /Browser setup pending/);
   const updated = JSON.parse(await readFile(config, "utf8"));
   assert.deepEqual(updated.mcp.servers.korsan.command, [process.execPath, server]);
+
+  blocked = false;
+  windows = [{ executable: path.join(root, "chrome.exe"), product: "Google Chrome", window: "12", pid: 34, foreground: true }];
+  status = { status: "already-loaded", action: "" };
+  const plan = await extensionPlan(BROWSERS.get("chrome"));
+  assert.equal(await setup.runSetup(["quick", "opencode", "--unchanged"]), 0);
+  const reuseArgs = exec.mock.calls.at(-1).arguments[1];
+  assert.deepEqual(reuseArgs.slice(-4), ["-ExistingId", plan.extension_id, "-ExtensionVersion", manifest.version]);
+  assert.match(log.mock.calls.at(-2).arguments[0], /already loaded in Google Chrome/);
+  assert.match(log.mock.calls.at(-1).arguments[0], /^Connection verified/);
+
+  family = "firefox";
+  status = { status: "needs-input", action: "select" };
+  assert.equal(await setup.runSetup(["quick", "opencode", "--unchanged"]), 0);
+  assert.ok(!exec.mock.calls.at(-1).arguments[1].includes("-ExistingId"));
 });
 
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {

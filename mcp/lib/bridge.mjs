@@ -5,7 +5,7 @@ import { HOST, PORT, VERSION } from "../../shared/protocol.mjs";
 const MAX_BODY = 80 * 1024 * 1024;
 const BRIDGE_NAME = "korsan-mcp-bridge";
 
-export function readBridgeHealth({ host = HOST, port = PORT } = {}) {
+export function readBridgeHealth({ host = HOST, port = PORT, timeoutMs = 1500 } = {}) {
   return new Promise((resolve) => {
     const finish = (health = null) => {
       clearTimeout(deadline);
@@ -37,7 +37,7 @@ export function readBridgeHealth({ host = HOST, port = PORT } = {}) {
     const deadline = setTimeout(() => {
       req.destroy();
       finish();
-    }, 1500);
+    }, timeoutMs);
     req.on("error", () => finish());
     req.on("close", () => finish());
   });

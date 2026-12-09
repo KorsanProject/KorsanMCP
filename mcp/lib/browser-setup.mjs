@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, cp, mkdtemp, readFile, readdir, readlink, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -236,15 +237,16 @@ function matchesExecutable(actual, requested) {
   return actual === resolved;
 }
 
-export async function runBrowserSetup(browser, plan, mode) {
+export async function runBrowserSetup(browser, plan, mode, reuse = false) {
   if (process.platform !== "win32" || !browser.window || !browser.pid) return { status: "needs-input", action: "page" };
+  const existing = reuse && plan.extension_id ? ["-ExistingId", plan.extension_id, "-ExtensionVersion", plan.version] : [];
   const response = await readCommand("powershell.exe", [...windowsPowerShell,
     "-Mode", mode, "-Window", String(browser.window), "-BrowserProcess", String(browser.pid),
-    "-Page", plan.page, "-Selection", plan.select, "-Family", plan.family, "-ExtensionName", plan.name,
+    "-Page", plan.page, "-Selection", plan.select, "-Family", plan.family, "-ExtensionName", plan.name, ...existing,
   ], mode === "open" ? 6500 : 18000);
   try {
     const result = JSON.parse(response);
-    if (["loaded", "opened", "needs-input"].includes(result.status)) return result;
+    if (["loaded", "already-loaded", "opened", "needs-input"].includes(result.status)) return result;
   } catch {
     // The desktop can be unavailable to a non-interactive process.
   }
@@ -299,9 +301,18 @@ export async function extensionPlan(browser, source = EXTENSION_DIR) {
   const temporary = browser.family === "firefox";
   const directory = temporary ? await firefoxDirectory(source) : source;
   const manifest = path.join(directory, "manifest.json");
-  const { name } = JSON.parse(await readFile(manifest, "utf8"));
+  const { name, version, key } = JSON.parse(await readFile(manifest, "utf8"));
+  const extension_id = !temporary && process.platform === "win32" ? chromiumExtensionId(directory, key) : undefined;
   return {
-    name, browser: browser.id, browser_name: browser.name, family: browser.family, page: browser.page,
+    name, version, extension_id, browser: browser.id, browser_name: browser.name, family: browser.family, page: browser.page,
     directory, manifest, select: temporary ? manifest : directory, temporary,
   };
+}
+
+function chromiumExtensionId(directory, key) {
+  // Chromium hashes the UTF-16LE path of an unpacked extension on Windows.
+  const normalized = path.win32.normalize(directory).replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+  const input = key ? Buffer.from(key, "base64") : Buffer.from(normalized, "utf16le");
+  const hex = createHash("sha256").update(input).digest("hex").slice(0, 32);
+  return hex.replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
 }

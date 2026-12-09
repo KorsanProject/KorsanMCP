@@ -72,18 +72,55 @@ if (-not $Source) {
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("korsan-install-" + [Guid]::NewGuid().ToString("N"))
 $stage = $null
+$app = Join-Path $InstallDir "app"
+$launcher = Join-Path $BinDir "korsan-mcp.cmd"
+$sourceRecord = Join-Path $app ".source-etag"
+$downloadTag = $null
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
-function Expand-Source([string]$PathOrUrl, [string]$Destination) {
-    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    $archive = $PathOrUrl
-    if ($PathOrUrl -match '^https?://') {
-        $extension = if ($PathOrUrl -match '\.zip($|\?)') { ".zip" } else { ".tar.gz" }
-        $archive = Join-Path $TempDir ("source" + $extension)
-        Write-Host "Downloading $PathOrUrl"
-        $ProgressPreference = "SilentlyContinue"
-        Invoke-WebRequest -Uri $PathOrUrl -OutFile $archive -UseBasicParsing
+function Get-SourceTag([string]$Url) {
+    if (!(Test-Path -LiteralPath (Join-Path $app "mcp\server.mjs") -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $app "mcp\setup.mjs") -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $app "extension\manifest.json") -PathType Leaf) -or
+        !(Test-Path -LiteralPath $launcher -PathType Leaf) -or !(Test-Path -LiteralPath $sourceRecord -PathType Leaf)) { return }
+    if ((Get-Item -LiteralPath $app -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    $record = @(Get-Content -LiteralPath $sourceRecord -TotalCount 2 -ErrorAction SilentlyContinue)
+    if ($record.Count -eq 2 -and $record[0] -ceq $Url -and $record[1] -cmatch '^(W/)?"[!#-~]{1,250}"$') { return $record[1] }
+}
+
+function Request-Archive([string]$Url, [string]$Archive) {
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Quick -and $curl) {
+        $headers = Join-Path $TempDir "response-headers"
+        $curlArgs = @('--location', '--fail', '--silent', '--show-error', '--connect-timeout', '5', '--output', $Archive,
+            '--dump-header', $headers, '--write-out', '%{http_code}')
+        $etag = Get-SourceTag $Url
+        if ($etag) {
+            $condition = Join-Path $TempDir "request-headers"
+            Set-Content -LiteralPath $condition -Encoding ASCII -Value "If-None-Match: $etag"
+            $curlArgs += @('--header', ('@' + $condition))
+        }
+        try { $code = & $curl.Source @curlArgs -- $Url } catch { $code = "" }
+        if ($LASTEXITCODE -eq 0 -and $code -eq '304' -and $etag -and (Get-SourceTag $Url) -ceq $etag) {
+            return @{ unchanged = $true }
+        }
+        if ($LASTEXITCODE -eq 0 -and $code -eq '200') {
+            $lastTag = $null
+            foreach ($line in Get-Content -LiteralPath $headers) {
+                if ($line -match '^HTTP/') { $lastTag = $null }
+                if ($line -match '^ETag:\s*((?:W/)?"[!#-~]{1,250}")\s*$') { $lastTag = $Matches[1] }
+            }
+            return @{ etag = $lastTag }
+        }
     }
+    Write-Host "Downloading $Url"
+    $ProgressPreference = "SilentlyContinue"
+    Invoke-WebRequest -Uri $Url -OutFile $Archive -UseBasicParsing
+    return @{}
+}
+
+function Expand-Source([string]$Archive, [string]$Destination) {
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     if ($archive -match '\.zip$') {
         Expand-Archive -LiteralPath $archive -DestinationPath $Destination -Force
     } else {
@@ -109,7 +146,18 @@ function Find-SourceRoot([string]$Root) {
 try {
     $sourceRoot = $null
     if ($Source -match '^https?://') {
-        Expand-Source -PathOrUrl $Source -Destination (Join-Path $TempDir "unpack")
+        $archiveName = if ($Source -match '\.zip($|\?)') { "source.zip" } else { "source.tar.gz" }
+        $archive = Join-Path $TempDir $archiveName
+        $response = Request-Archive $Source $archive
+        if ($response.unchanged) {
+            Write-Host "$AppName source is unchanged. Using the installed files."
+            Write-Host "  Launcher:  $launcher"
+            & node (Join-Path $app "mcp\server.mjs") setup quick $Client --unchanged @browserArgs
+            if ($LASTEXITCODE -ne 0) { Fail "Could not finish setup for $Client. See the setup error above." }
+            return
+        }
+        $downloadTag = $response.etag
+        Expand-Source -Archive $archive -Destination (Join-Path $TempDir "unpack")
         $sourceRoot = Find-SourceRoot (Join-Path $TempDir "unpack")
     } elseif ($Source -match '^file://') {
         $Source = ([Uri]$Source).LocalPath
@@ -122,7 +170,7 @@ try {
             }
             $sourceRoot = (Resolve-Path -LiteralPath $Source).Path
         } elseif (Test-Path -LiteralPath $Source -PathType Leaf) {
-            Expand-Source -PathOrUrl $Source -Destination (Join-Path $TempDir "unpack")
+            Expand-Source -Archive $Source -Destination (Join-Path $TempDir "unpack")
             $sourceRoot = Find-SourceRoot (Join-Path $TempDir "unpack")
         } else {
             Fail "Source not found: $Source"
@@ -144,7 +192,8 @@ try {
         !(Test-Path -LiteralPath (Join-Path $stage "extension\manifest.json") -PathType Leaf)) {
         Fail "The staged source is missing the server or browser extension."
     }
-    if (Test-Path -LiteralPath (Join-Path $stage "mcp\lib\browser-setup.mjs") -PathType Leaf) {
+    if ((Test-Path -LiteralPath (Join-Path $app "extension-firefox\manifest.json") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $stage "mcp\lib\browser-setup.mjs") -PathType Leaf)) {
         & node $stagedServer setup extension --browser firefox --json | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Could not prepare the Firefox-based extension." }
     }
@@ -157,8 +206,10 @@ try {
         & node $stagedServer setup $Client | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Invalid client profile: $Client" }
     }
+    if ($downloadTag) {
+        [IO.File]::WriteAllLines((Join-Path $stage ".source-etag"), [string[]]@($Source, $downloadTag), [Text.UTF8Encoding]::new($false))
+    }
 
-    $app = Join-Path $InstallDir "app"
     $old = Join-Path $InstallDir "app.old"
     foreach ($slot in @($app, $old)) {
         if (Test-Path -LiteralPath $slot) {
@@ -185,7 +236,6 @@ try {
 
     $serverPath = Join-Path $app "mcp\server.mjs"
     $extensionPath = Join-Path $app "extension"
-    $launcher = Join-Path $BinDir "korsan-mcp.cmd"
     # Keep the launcher ASCII even when the installation path contains Unicode.
     $serverUri = & node -e 'process.stdout.write(require(process.argv[1]).pathToFileURL(process.argv[2]).href)' node:url $serverPath
     if ($LASTEXITCODE -ne 0 -or !$serverUri) { Fail "Could not generate the launcher path." }

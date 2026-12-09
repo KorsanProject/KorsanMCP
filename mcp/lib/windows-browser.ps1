@@ -5,6 +5,8 @@ param(
     [string]$Page,
     [string]$Selection,
     [string]$ExtensionName,
+    [string]$ExistingId,
+    [string]$ExtensionVersion,
     [ValidateSet("chromium", "firefox")][string]$Family = "chromium"
 )
 
@@ -14,18 +16,90 @@ $ErrorActionPreference = "Stop"
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class KorsanWindows {
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    delegate bool ChildCallback(IntPtr window, IntPtr data);
+
     [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr window);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect value, int size);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point point);
+    [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint action, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message,
+        UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)] static extern IntPtr SendTextMessage(
+        IntPtr window, uint message, UIntPtr wParam, string text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, ChildCallback callback, IntPtr data);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+
+    public static string ClassName(IntPtr window) {
+        var name = new StringBuilder(128);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+
+    // Only click exposed title-bar space belonging to the selected window.
+    public static bool ClickVisibleCaption(IntPtr window) {
+        Rect frame;
+        Point previous;
+        if (DwmGetWindowAttribute(window, 9, out frame, 16) != 0 || !GetPhysicalCursorPos(out previous)) return false;
+        foreach (int y in new[] { 12, 24, 36 }) {
+            for (int column = 11; column >= 1; column--) {
+                var point = new Point { X = frame.Left + (frame.Right - frame.Left) * column / 13, Y = frame.Top + y };
+                if (point.Y >= frame.Bottom || GetAncestor(WindowFromPhysicalPoint(point), 2) != window) continue;
+                IntPtr hit;
+                var packed = new IntPtr(unchecked((point.X & 0xffff) | (point.Y << 16)));
+                if (SendMessageTimeout(window, 0x84, UIntPtr.Zero, packed, 2, 60, out hit) == IntPtr.Zero) return false;
+                if (hit.ToInt64() != 2 || !SetPhysicalCursorPos(point.X, point.Y)) continue;
+                if (GetAncestor(WindowFromPhysicalPoint(point), 2) != window) {
+                    SetPhysicalCursorPos(previous.X, previous.Y);
+                    return false;
+                }
+                mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+                mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+                Point current;
+                if (GetPhysicalCursorPos(out current) && current.X == point.X && current.Y == point.Y)
+                    SetPhysicalCursorPos(previous.X, previous.Y);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static IntPtr DialogControl(IntPtr dialog, int id, string controlClass) {
+        IntPtr match = IntPtr.Zero;
+        EnumChildWindows(dialog, (child, unused) => {
+            if (GetDlgCtrlID(child) != id || ClassName(child) != controlClass || !IsWindowVisible(child) || !IsWindowEnabled(child)) return true;
+            match = child;
+            return false;
+        }, IntPtr.Zero);
+        return match;
+    }
+
+    public static bool SetEditText(IntPtr edit, string text) {
+        IntPtr result;
+        return SendTextMessage(edit, 0x0c, UIntPtr.Zero, text, 2, 500, out result) != IntPtr.Zero && result != IntPtr.Zero;
+    }
+
+    public static bool ClickButton(IntPtr button) {
+        IntPtr result;
+        return SendMessageTimeout(button, 0xf5, UIntPtr.Zero, IntPtr.Zero, 2, 500, out result) != IntPtr.Zero;
+    }
 }
 '@
 
@@ -90,18 +164,23 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 $target = [IntPtr]$Window
 $tree = [Windows.Automation.TreeScope]::Descendants
 $stage = "page"
+$cache = [Windows.Automation.CacheRequest]::new()
+foreach ($property in @([Windows.Automation.AutomationElement]::AutomationIdProperty, [Windows.Automation.AutomationElement]::NameProperty,
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.AutomationElement]::IsOffscreenProperty,
+        [Windows.Automation.AutomationElement]::IsEnabledProperty)) { $cache.Add($property) }
 
-function Find-Control($Root, [string[]]$Ids, [string[]]$Names) {
-    foreach ($id in $Ids) {
-        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
-        $element = $Root.FindFirst($tree, $condition)
-        if ($element -and !$element.Current.IsOffscreen -and $element.Current.IsEnabled) { return $element }
+function Find-Control($Root, [string[]]$Ids, [string[]]$Names, [Windows.Automation.ControlType[]]$Types = @()) {
+    $cache.Push()
+    try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) }
+    finally { $cache.Pop() }
+    $byName = $null
+    foreach ($element in $elements) {
+        $state = $element.Cached
+        if ($state.IsOffscreen -or !$state.IsEnabled -or ($Types.Count -and $state.ControlType -notin $Types)) { continue }
+        if ($state.AutomationId -in $Ids) { return $element }
+        if (!$byName -and ([string]$state.Name).Replace('&', '') -in $Names) { $byName = $element }
     }
-    foreach ($name in $Names) {
-        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name, [Windows.Automation.PropertyConditionFlags]::IgnoreCase)
-        $element = $Root.FindFirst($tree, $condition)
-        if ($element -and !$element.Current.IsOffscreen -and $element.Current.IsEnabled) { return $element }
-    }
+    return $byName
 }
 
 function Wait-For([scriptblock]$Check, [int]$Milliseconds) {
@@ -113,7 +192,7 @@ function Wait-For([scriptblock]$Check, [int]$Milliseconds) {
         } catch [Windows.Automation.ElementNotAvailableException] {
             # Browser navigation can replace accessibility elements while the page loads.
         }
-        Start-Sleep -Milliseconds 150
+        Start-Sleep -Milliseconds 60
     } while ($watch.ElapsedMilliseconds -lt $Milliseconds)
 }
 
@@ -137,23 +216,50 @@ function Get-AddressValue {
     if ($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { return $value }
 }
 
+function Test-ExtensionPage([string]$Address) {
+    if ($Family -eq "firefox") { return $Address -match '^about:debugging#?/runtime/this-firefox/?$' }
+    return $Address -match '^(?!(?:https?|ftp|file)://)(?:[a-z][a-z0-9+.-]*://(?:my)?extensions/?|opera:extensions)$'
+}
+
+function Test-LoadedExtension($Root) {
+    if ($ExistingId -notmatch '^[a-p]{32}$' -or !$ExtensionVersion) { return $false }
+    $card = Find-Control $Root @($ExistingId) @("ID: $ExistingId")
+    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    for ($depth = 0; $card -and $depth -lt 6; $depth++) {
+        if ($card.Current.AutomationId -eq $ExistingId) {
+            $version = Find-Control $card @() @($ExtensionVersion)
+            $enabled = Find-Control $card @("enableToggle") @()
+            $toggle = $null
+            return $version -and $enabled -and $enabled.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -and
+                $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On
+        }
+        $card = $walker.GetParent($card)
+    }
+    return $false
+}
+
 try {
     if ((Get-WindowProcessId $target) -ne $BrowserProcess) { Finish "needs-input" $stage }
     if ([KorsanWindows]::IsIconic($target)) { [void][KorsanWindows]::ShowWindowAsync($target, 9) }
-    [void][KorsanWindows]::SetForegroundWindow($target)
-    if (!(Wait-For { [KorsanWindows]::GetForegroundWindow() -eq $target } 750)) { Finish "needs-input" $stage }
-    Send-BrowserKeys "^t"
+    if ([KorsanWindows]::GetForegroundWindow() -ne $target) {
+        [void][KorsanWindows]::SetForegroundWindow($target)
+        if ([KorsanWindows]::GetForegroundWindow() -ne $target) { [void][KorsanWindows]::ClickVisibleCaption($target) }
+        if (!(Wait-For { [KorsanWindows]::GetForegroundWindow() -eq $target } 380)) { Finish "needs-input" $stage }
+    }
     Send-BrowserKeys "^l"
-    $addressValue = Wait-For { Get-AddressValue } 800
-    if (!$addressValue) { Finish "needs-input" $stage }
-    $addressValue.SetValue($Page)
-    Send-BrowserKeys "{ENTER}"
-    $ready = Wait-For {
-        $current = $addressValue.Current.Value
-        if ($Family -eq "firefox") { return $current -match '^about:debugging#?/runtime/this-firefox/?$' }
-        return $current -match '^(?!(?:https?|ftp|file)://)(?:[a-z][a-z0-9+.-]*://(?:my)?extensions/?|opera:extensions)$'
-    } 2500
-    if (!$ready) { Finish "needs-input" $stage }
+    $addressValue = Get-AddressValue
+    if ($addressValue -and (Test-ExtensionPage $addressValue.Current.Value)) {
+        Send-BrowserKeys "{ESC}"
+    } else {
+        Send-BrowserKeys "^t"
+        Send-BrowserKeys "^l"
+        $addressValue = Wait-For { Get-AddressValue } 800
+        if (!$addressValue) { Finish "needs-input" $stage }
+        Send-BrowserKeys "^a"
+        Send-BrowserKeys $Page
+        Send-BrowserKeys "{ENTER}"
+        if (!(Wait-For { Test-ExtensionPage $addressValue.Current.Value } 2000)) { Finish "needs-input" $stage }
+    }
     if ($Mode -eq "open") {
         if ($Family -eq "chromium") { Finish "opened" "developer" }
         Finish "opened" "load"
@@ -161,13 +267,16 @@ try {
 
     $root = [Windows.Automation.AutomationElement]::FromHandle($target)
     $stage = "load"
+    if ($Family -eq "chromium" -and (Test-LoadedExtension $root)) { Finish "already-loaded" "" }
+    $button = [Windows.Automation.ControlType]::Button
     if ($Family -eq "chromium") {
         $loadNames = @("Load unpacked", "Load unpacked extension", [regex]::Unescape('Paketlenmemi\u015f \u00f6\u011fe y\u00fckle'),
             [regex]::Unescape('Paketlenmemi\u015f uzant\u0131 y\u00fckle'), [regex]::Unescape('\u52a0\u8f7d\u5df2\u89e3\u538b\u7684\u6269\u5c55\u7a0b\u5e8f'))
         $loadIds = @("loadUnpacked", "loadUnpackedButton")
-        if (!(Wait-For { Find-Control $root $loadIds $loadNames } 1000)) {
+        $load = Wait-For { Find-Control $root $loadIds $loadNames @($button) } 500
+        if (!$load) {
             $developer = Find-Control $root @("devMode", "developerMode") @("Developer mode", [regex]::Unescape('Geli\u015ftirici modu'),
-                [regex]::Unescape('\u5f00\u53d1\u8005\u6a21\u5f0f'))
+                [regex]::Unescape('\u5f00\u53d1\u8005\u6a21\u5f0f')) @($button, [Windows.Automation.ControlType]::CheckBox)
             $toggle = $null
             $click = $null
             $stage = "developer"
@@ -190,7 +299,7 @@ try {
             [regex]::Unescape('Ge\u00e7ici eklenti y\u00fckle')
         )
     }
-    $load = Wait-For { Find-Control $root $loadIds $loadNames } 2800
+    if (!$load) { $load = Wait-For { Find-Control $root $loadIds $loadNames @($button) } 1800 }
     $invoke = $null
     if (!$load -or [KorsanWindows]::GetForegroundWindow() -ne $target -or
         !$load.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
@@ -201,29 +310,45 @@ try {
     $dialogHandle = Wait-For {
         foreach ($handle in Get-WindowHandles) {
             if ($existingDialogs -contains $handle -or [KorsanWindows]::GetAncestor($handle, 3) -ne $target) { continue }
-            $candidate = [Windows.Automation.AutomationElement]::FromHandle($handle)
-            if ($candidate.Current.ClassName -eq "#32770") { return $handle }
+            if ([KorsanWindows]::ClassName($handle) -eq "#32770") { return $handle }
         }
     } 2500
     if (!$dialogHandle) { Finish "needs-input" $stage }
 
     $stage = "select"
     $dialog = [Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
-    $field = Find-Control $dialog @("1148", "41477", "FileNameControlHost") @()
+    $field = Find-Control $dialog @("1148", "FileNameControlHost") @("File name:", "Folder:", [regex]::Unescape('Dosya ad\u0131:'),
+        [regex]::Unescape('Klas\u00f6r:'))
     if ($field -and $field.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
         $editCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
         $field = $field.FindFirst($tree, $editCondition)
     }
-    $confirm = Find-Control $dialog @("1") @("Select Folder", "Open", [regex]::Unescape('Klas\u00f6r Se\u00e7'), [regex]::Unescape('A\u00e7'))
+    $confirm = Find-Control $dialog @("1") @("Select Folder", "Open", [regex]::Unescape('Klas\u00f6r Se\u00e7'), [regex]::Unescape('A\u00e7')) @($button)
     $fileValue = $null
     $submit = $null
-    if (!$field -or !$confirm -or $confirm.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
-        !$field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$fileValue) -or
-        !$confirm.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$submit)) {
-        Finish "needs-input" $stage
+    if (!(Wait-For { [KorsanWindows]::GetForegroundWindow() -eq $dialogHandle } 300)) { Finish "needs-input" $stage }
+    if ($field -and $field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$fileValue) -and !$fileValue.Current.IsReadOnly) {
+        $fileValue.SetValue($Selection)
+        if ($fileValue.Current.Value -ne $Selection) { Finish "needs-input" $stage }
+    } else {
+        $nativeEdit = [KorsanWindows]::DialogControl($dialogHandle, 1152, "Edit")
+        if ($nativeEdit -eq [IntPtr]::Zero) { $nativeEdit = [KorsanWindows]::DialogControl($dialogHandle, 1148, "Edit") }
+        if ($nativeEdit -eq [IntPtr]::Zero -or ![KorsanWindows]::SetEditText($nativeEdit, $Selection)) { Finish "needs-input" $stage }
     }
-    $fileValue.SetValue($Selection)
-    $submit.Invoke()
+    if ([KorsanWindows]::GetForegroundWindow() -ne $dialogHandle -or [KorsanWindows]::GetAncestor($dialogHandle, 3) -ne $target) { Finish "needs-input" $stage }
+    if ($confirm -and $confirm.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$submit)) {
+        $submit.Invoke()
+    } else {
+        $nativeButton = [KorsanWindows]::DialogControl($dialogHandle, 1, "Button")
+        if ($nativeButton -ne [IntPtr]::Zero) {
+            if (![KorsanWindows]::ClickButton($nativeButton)) { Finish "needs-input" $stage }
+        } elseif ($field) {
+            $field.SetFocus()
+            $focused = [Windows.Automation.AutomationElement]::FocusedElement
+            if (!$focused -or !$field.Equals($focused) -or [KorsanWindows]::GetForegroundWindow() -ne $dialogHandle) { Finish "needs-input" $stage }
+            [Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        } else { Finish "needs-input" $stage }
+    }
     if (!(Wait-For { ![KorsanWindows]::IsWindowVisible($dialogHandle) } 2200)) { Finish "needs-input" $stage }
     $stage = "verify"
     if (Wait-For { Find-Control $root @() @($ExtensionName) } 2300) {

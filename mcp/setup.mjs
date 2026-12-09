@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
 import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
@@ -212,6 +213,8 @@ function parseBrowserOptions(args, allowMode = false) {
       options.mode = flag;
     } else if (allowMode && flag === "--current") {
       options.current = true;
+    } else if (!allowMode && flag === "--unchanged") {
+      options.unchanged = true;
     } else if (flag === "--browser" || flag === "--browser-path") {
       const value = args[i + 1];
       if (!value || value.startsWith("--")) throw new Error(flag + " needs a value.");
@@ -224,7 +227,7 @@ function parseBrowserOptions(args, allowMode = false) {
   return options;
 }
 
-async function extensionSetup(option, browser) {
+async function extensionSetup(option, browser, client) {
   if (!browser) {
     console.error("Browser setup pending. Bring the browser you want to use to the foreground, then run setup extension --install from its desktop session.");
     return 1;
@@ -235,10 +238,16 @@ async function extensionSetup(option, browser) {
     return 0;
   }
   if (option === "--install" || option === "--open") {
-    const { status, action } = await runBrowserSetup(browser, plan, option.slice(2));
-    if (status === "loaded") {
-      console.log(plan.name + " loaded in " + browser.name + ".");
+    const reuse = client?.unchanged && plan.extension_id && isConnected(await readBridgeHealth({ timeoutMs: 200 }), plan);
+    const { status, action } = await runBrowserSetup(browser, plan, option.slice(2), reuse);
+    if (status === "loaded" || status === "already-loaded") {
+      console.log(plan.name + (status === "loaded" ? " loaded in " : " already loaded in ") + browser.name + ".");
       if (plan.temporary) console.log("Run setup extension --install again after restarting " + browser.name + ".");
+      const connected = (reuse && status === "already-loaded") || await verifyConnection(plan);
+      if (connected) console.log("Connection verified at " + HOST + ":" + PORT + ".");
+      if (client?.changed || !connected) {
+        console.log("Start a fresh " + (client?.label || "MCP client") + " session and run korsan_status.");
+      }
       return 0;
     }
     printBrowserAction(browser, plan, action, status === "needs-input");
@@ -246,6 +255,20 @@ async function extensionSetup(option, browser) {
   }
   printBrowserAction(browser, plan, "page");
   return 0;
+}
+
+function isConnected(health, plan) {
+  return health?.extension === true && health.extensionFamily === plan.family && health.extensionVersion === plan.version;
+}
+
+async function verifyConnection(plan) {
+  let health = await readBridgeHealth({ timeoutMs: 200 });
+  for (const interval of [100, 200, 400]) {
+    if (!health || isConnected(health, plan)) break;
+    await delay(interval);
+    health = await readBridgeHealth({ timeoutMs: 200 });
+  }
+  return isConnected(health, plan);
 }
 
 function printBrowserAction(browser, plan, action, pending = false) {
@@ -309,14 +332,7 @@ async function quickSetup(name, options) {
   const browser = await selectBrowser(options.browser, options.executable, true);
   const result = await writeClientConfig(name);
   printConfigResult(result);
-  const browserResult = await extensionSetup("--install", browser);
-  if (browserResult !== 0) return 0;
-  const health = await readBridgeHealth();
-  if (result.changed || health?.serverVersion !== VERSION) {
-    console.log("Start a fresh " + client.label + " session and run korsan_status to verify.");
-  } else {
-    console.log("Run korsan_status in " + client.label + " to verify.");
-  }
+  await extensionSetup("--install", browser, { label: client.label, changed: result.changed, unchanged: options.unchanged });
   return 0;
 }
 

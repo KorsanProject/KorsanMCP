@@ -131,6 +131,10 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 STAGE=""
+APP_DIR="$INSTALL_ROOT/app"
+LAUNCHER="$BIN_DIR/korsan-mcp"
+SOURCE_RECORD="$APP_DIR/.source-etag"
+SOURCE_TAG=""
 cleanup() {
   if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then rm -rf "$STAGE"; fi
   rm -rf "$TMP_DIR"
@@ -161,14 +165,48 @@ find_root() {
   dirname "$(dirname "$server")"
 }
 
+installed_tag() {
+  [ ! -L "$APP_DIR" ] && [ -f "$APP_DIR/mcp/server.mjs" ] && [ -f "$APP_DIR/mcp/setup.mjs" ] && [ -f "$APP_DIR/extension/manifest.json" ] &&
+    [ -x "$LAUNCHER" ] && [ -f "$SOURCE_RECORD" ] || return 0
+  {
+    IFS= read -r cached_url && IFS= read -r cached_etag && [ "$cached_url" = "$SOURCE" ] || return 0
+    printf '%s\n' "$cached_etag" | LC_ALL=C grep -E '^(W/)?"[!#-~]{1,250}"$' || :
+  } < "$SOURCE_RECORD"
+}
+
+request_archive() {
+  etag="$1"
+  set --
+  if [ -n "$etag" ]; then set -- --header "If-None-Match: $etag"; fi
+  curl -fLsS --output "$archive" --dump-header "$TMP_DIR/response-headers" --write-out '%{http_code}' "$@" -- "$SOURCE"
+}
+
 SRC_ROOT=""
 case "$SOURCE" in
   http://*|https://*)
     command -v curl >/dev/null 2>&1 || err "curl is required to download the source"
     archive="$TMP_DIR/source.tar.gz"
     case "$SOURCE" in *.zip) archive="$TMP_DIR/source.zip" ;; esac
-    say "Downloading $SOURCE"
-    curl -fL "$SOURCE" -o "$archive"
+    if [ "$QUICK" -eq 1 ]; then
+      etag="$(installed_tag)"
+      code="$(request_archive "$etag")"
+      if [ "$code" = 304 ] && [ -n "$etag" ] && [ "$(installed_tag)" = "$etag" ]; then
+        say "$APP_NAME source is unchanged. Using the installed files."
+        say "  Launcher:  $LAUNCHER"
+        node "$APP_DIR/mcp/server.mjs" setup quick "$CLIENT" --unchanged "$@"
+        exit 0
+      fi
+      if [ "$code" = 304 ]; then code="$(request_archive '')"; fi
+      [ "$code" = 200 ] || err "could not download the source (HTTP $code)"
+      SOURCE_TAG="$(awk '
+        /^HTTP\// { etag="" }
+        tolower($0) ~ /^etag:[ \t]*/ { etag=$0; sub(/^[^:]*:[ \t]*/, "", etag); sub(/[ \t\r]+$/, "", etag) }
+        END { print etag }
+      ' "$TMP_DIR/response-headers" | LC_ALL=C grep -E '^(W/)?"[!#-~]{1,250}"$' || :)"
+    else
+      say "Downloading $SOURCE"
+      curl -fL "$SOURCE" -o "$archive"
+    fi
     extract_archive "$archive" "$TMP_DIR/unpack"
     SRC_ROOT="$(find_root "$TMP_DIR/unpack")"
     ;;
@@ -199,7 +237,7 @@ for item in mcp shared extension bin package.json README.md README.tr.md INSTALL
   fi
 done
 [ -f "$STAGE/mcp/server.mjs" ] && [ -f "$STAGE/extension/manifest.json" ] || err "the staged source is missing the server or browser extension"
-if [ -f "$STAGE/mcp/lib/browser-setup.mjs" ]; then
+if [ -f "$APP_DIR/extension-firefox/manifest.json" ] && [ -f "$STAGE/mcp/lib/browser-setup.mjs" ]; then
   node "$STAGE/mcp/server.mjs" setup extension --browser firefox --json >/dev/null ||
     err "could not prepare the Firefox-based extension"
 fi
@@ -209,6 +247,7 @@ if [ -n "$CLIENT" ]; then
   [ -f "$STAGE/mcp/setup.mjs" ] || err "this source version has no client setup command"
   node "$STAGE/mcp/server.mjs" setup "$CLIENT" >/dev/null || err "invalid client profile: $CLIENT"
 fi
+if [ -n "$SOURCE_TAG" ]; then printf '%s\n' "$SOURCE" "$SOURCE_TAG" > "$STAGE/.source-etag"; fi
 
 APP_DIR="$INSTALL_ROOT/app"
 OLD_DIR="$INSTALL_ROOT/app.old"

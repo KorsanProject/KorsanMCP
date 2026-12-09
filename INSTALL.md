@@ -2,6 +2,8 @@
 
 Keep the desktop browser you use for Claude, Qwen, Hark, or Google AI Mode open. The installer configures your MCP client and sets up the extension in that browser's open profile. With several browsers open, bring the one you want to the foreground.
 
+If KorsanMCP is already installed and you want to use the existing connection, check `korsan_status` or `korsan-mcp setup doctor --json` first. When the requested connection is healthy, setup is complete. To load only the extension, run `korsan-mcp setup extension --install` with the installed launcher.
+
 ## 1. Run one command
 
 These examples use OpenCode. Use the active client's profile in place of `opencode`, for example `cursor`, `claude-desktop`, `claude-code`, or `vscode`. Use the user's project directory for a project client.
@@ -18,7 +20,7 @@ These examples use OpenCode. Use the active client's profile in place of `openco
 korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --client opencode --quick
 ```
 
-Run the local installer with the same options from an up-to-date checkout. If the MCP client is already configured and only the browser needs setup, run `korsan-mcp setup extension --install` with the installed launcher. If `korsan_status` already reports a working connection for the requested setup, use it.
+Run the local installer with the same options from an up-to-date checkout. When the archive server confirms the source is unchanged, quick setup reuses the installed files. Windows can reuse a connected Chromium extension after checking it in the selected profile.
 
 Quick setup writes supported JSON configs. If the client uses TOML or its own editor, use `-OpenExtensionSetup` or `--open-extension-setup` in place of quick mode, then register the printed stdio command with that client. If Node is missing or too old, install Node.js 20+ and retry. Use the absolute launcher path printed by the installer for any follow-up commands. [Client profiles](docs/guide.md#add-korsanmcp-to-an-mcp-client)
 
@@ -37,6 +39,6 @@ Click **Reload** if the extension is already loaded from that path. If you need 
 
 ## 3. Check once
 
-Start a fresh client session and run `korsan_status`. A working setup has `extension_connected: true`. Use `korsan-mcp setup doctor --json` if you can check the local bridge before the client reloads. It reports the versions of the installation, bridge, and connected extension when available.
+Quick setup checks the bridge after loading the extension. If the client needs to load its new configuration, start a fresh client session and run `korsan_status`. A working setup has `extension_connected: true`. `korsan-mcp setup doctor --json` reports the installed, running bridge, and connected extension versions.
 
 Report any remaining restart, browser action, or provider sign-in in one short message. A health check is enough for installation verification.
