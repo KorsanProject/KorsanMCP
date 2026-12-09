@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- Include the UTC response time in Google AI Mode results as `retrieved_at`.
+- Print reusable tool selection guidance with `setup instructions`.
+
+### Changed
+
+- Guide MCP clients to use `korsan_web` for current facts and text descriptions of local images through the existing Google AI Mode engine.
+- Ask Google AI Mode for relevant source dates on time-sensitive questions, including follow-ups.
+
+## [2.1.2] - 2026-12-09
+
 ### Changed
 
 - Keep the language, research depth, and HTML setting across Google AI Mode follow-ups.
@@ -53,5 +65,6 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.1.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.2
 [2.1.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.1
 [2.0.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.0.0

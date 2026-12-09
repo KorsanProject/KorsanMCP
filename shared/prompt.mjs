@@ -1,5 +1,12 @@
 import { contractInstruction } from "./contracts.mjs";
 
+export const WEB_TOOL_ROUTING = [
+  "Call `korsan_web` before answering questions that depend on current facts such as latest releases, prices, news, schedules, or updated documentation. Use it to verify claims with sources when asked. Follow the user's source restrictions.",
+  "For a text description or transcription of an image, call `korsan_web` with a specific `prompt` and local file paths in `images`. KorsanMCP's Google AI Mode reads the images and returns text for models that cannot view images.",
+  "Set `include_html: false` for a compact answer. Cite the source URLs for web claims and say what could not be verified when evidence is missing.",
+  "Continue the research with `korsan_reply` and the returned `thread_id`.",
+];
+
 // Claude is the prompter/orchestrator. It never sees the executor's chat, so the
 // prompt must carry the goal, the state, and the exact files.
 export const ADVISOR_SYSTEM = [
@@ -55,16 +62,16 @@ export function researchTask(question, depth) {
 
 // Web task for Google AI Mode: it has no advisor system prompt, so the ask
 // itself must say what the answer should contain.
-export function webTask(question, { fresh = true, deep = false } = {}) {
+export function webTask(question, { deep = false } = {}) {
   const parts = [
     String(question || "").trim(),
     "",
     "Answer requirements:",
-    fresh ? "- Use current web information; prefer the newest sources." : null,
-    "- Start with the direct answer. Put the supporting source URL next to each material factual claim.",
-    "- If the question is about an attached image, identify what it shows and, when asked, where it comes from.",
+    "- Start with the direct answer. Put the supporting source URL next to each material claim based on web research.",
+    "- For time-sensitive questions, check current primary sources for the requested date or period. Give publication, update, or effective dates when they help establish what is current.",
+    "- For an attached image, describe the relevant visible details and transcribe readable text when asked. Mark unclear details as uncertain. Look for the image's source when requested.",
     "- Distinguish what the sources directly say, what you infer, and what you could not verify.",
-  ].filter(Boolean);
+  ];
   if (deep) parts.push("- Address each requested point. Explain conflicting evidence and identify the points that remain unresolved.");
   return parts.join("\n");
 }

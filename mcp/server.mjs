@@ -7,7 +7,7 @@ import { Bridge } from "./lib/bridge.mjs";
 import { readAttachments, readFiles, shapeAttachments } from "./lib/files.mjs";
 import { getThread, putThread, threadCount } from "./lib/threads.mjs";
 import { CONTRACT_NAMES, parseContract, repairMessage } from "../shared/contracts.mjs";
-import { agentTask, firstMessage, followUpMessage, webTask } from "../shared/prompt.mjs";
+import { agentTask, firstMessage, followUpMessage, WEB_TOOL_ROUTING, webTask } from "../shared/prompt.mjs";
 import {
   DEFAULTS,
   EFFORTS,
@@ -173,6 +173,7 @@ function footer(meta) {
     meta.fallback ? "fallback: claude -> qwen (" + meta.fallback.code + ")" : null,
     meta.recovered ? "browser check recovered by refreshing the tab" : null,
     meta.attachments && meta.attachments.length ? "attachments: " + meta.attachments.join(", ") : null,
+    meta.retrievedAt ? "retrieved_at: " + meta.retrievedAt : null,
     meta.url ? "chat: " + meta.url : null,
   ].filter(Boolean);
   return "[" + parts.join(" | ") + "]";
@@ -457,7 +458,7 @@ async function runWeb(args) {
   const hl = String(args.hl ?? "").trim() || thread?.webSettings?.hl || null;
   const includeHtml = (args.include_html ?? thread?.webSettings?.includeHtml) !== false;
   const payload = {
-    prompt: webTask(prompt, { fresh: !thread, deep }),
+    prompt: webTask(prompt, { deep }),
     threadId: thread ? thread.chatId : null,
     conversationId: thread ? thread.chatId : null,
     mstk: thread ? thread.parentId : null,
@@ -479,6 +480,7 @@ async function runWeb(args) {
     if (err && err.detail) wrapped.detail = err.detail;
     throw wrapped;
   }
+  const retrievedAt = new Date().toISOString();
   const answer = String(result.answer || result.text || "").trim();
   const citations = result.citations || result.sources || [];
   const imagesOut = result.images || [];
@@ -513,6 +515,7 @@ async function runWeb(args) {
     mode: "web",
     contract: "none",
     parsed: null,
+    retrievedAt,
     url: result.url,
   };
   const text = answer || (answerHtml
@@ -531,6 +534,7 @@ async function runWeb(args) {
       answer_html: answerHtml,
       thread_id: threadId,
       google_thread_id: chatId,
+      retrieved_at: retrievedAt,
       elapsed_ms: result.elapsedMs || 0,
       url: result.url || null,
       attachments: pack.included.map((item) => item.name),
@@ -766,8 +770,7 @@ const TOOLS = [
     name: "korsan_prompt",
     title: "Ask the prompter what to do (Claude, Qwen fallback)",
     description: [
-      "Primary tool. Sends a task to Claude Sonnet 5.5 (medium effort, through the user's signed-in Claude web session) and returns a concrete plan, decision, checklist, review, or full code.",
-      "Call it whenever you need direction or feedback: a failing test, an unclear error, a fix that did not work, an unexpected result, two plausible architectures, a risky refactor, or a request to write/fix code.",
+      "Ask Claude Sonnet 5.5 through the user's signed-in session for an independent engineering plan, decision, debugging suggestion, code review, or rewritten file.",
       "If Claude is unavailable (quota, captcha, timeout, signed-out, busy), it automatically retries on Qwen4-Max and says so in the footer; set fallback:false to disable.",
       "Pass file paths in `files` for inline text context, or in `attachments` to upload the real file; use contract:'code' with an attachment to have the prompter return complete rewritten files.",
       "Use the returned thread_id with korsan_reply to continue the same conversation after you act on the answer.",
@@ -825,18 +828,17 @@ const TOOLS = [
   },
   {
     name: "korsan_web",
-    title: "Fresh web answer or image lookup (Google AI Mode)",
+    title: "Search current web sources or read an image (Google AI Mode)",
     description: [
-      "Ask Google AI Mode (udm=50) through the signed-in Chrome Google session and get current web information with citations.",
-      "Use it for facts that change: versions, releases, prices, docs, news, comparisons. Use `deep:true` for thorough research.",
-      "For image work pass local image paths in `images`/`attachments`: ask what the image shows, or where it comes from. The returned `images` URLs can be opened with korsan_image.",
-      "Returns answer text, numbered provider sources, image URLs, and the Google thread id. Use include_html:false for ordinary research to omit raw answer HTML.",
+      "Get a text answer, source URLs, and image links through the signed-in Google AI Mode session. The result includes `retrieved_at` in UTC.",
+      ...WEB_TOOL_ROUTING,
+      "Use `deep: true` for thorough research.",
     ].join(" "),
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", minLength: 3, description: "The question. For images, say what to identify or find (e.g. 'Describe this image' / 'Find the source of this image')." },
-        images: { type: "array", items: { type: "string" }, description: "Absolute local image paths to analyze or reverse-search." },
+        prompt: { type: "string", minLength: 3, description: "The web question or what Google AI should read, describe, or identify in the attached images." },
+        images: { type: "array", items: { type: "string" }, description: "Local image paths for Google AI Mode to analyze and explain in text. Set cwd for relative paths." },
         attachments: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach (images are the supported case). Max 5, 20 MB each." },
         cwd: { type: "string", description: "Base directory for relative paths." },
         deep: { type: "boolean", description: "Request more detailed research in the prompt. Follow-ups inherit the thread setting." },
@@ -871,8 +873,8 @@ const TOOLS = [
   },
   {
     name: "korsan_image",
-    title: "Read one or more images so you can see them",
-    description: "Return one or more images as MCP image content so you can actually look at them. Use `url` for one image or `images` for several (for example local screenshots to compare). Each item can be an http(s)/data:image URL (fetched through the signed-in Chrome session), a local image path, or a file:// URL (read directly from disk). For a description or source lookup of a local image, use korsan_web with `images`.",
+    title: "Return image data for models with vision",
+    description: "Return one or more images as MCP image content. Use `url` for one image or `images` for several. Each item can be an http(s)/data:image URL, a local path, or a file:// URL. For a text description, transcription, or source lookup of a local image, pass its path to `korsan_web` in `images`.",
     inputSchema: {
       type: "object",
       properties: {
@@ -993,10 +995,10 @@ function replyError(id, code, message) {
 
 const INSTRUCTIONS = [
   "KorsanMCP is one server with four providers, all through the user's signed-in Chrome session: no API keys, no cookie export, no tabs.",
-  "Claude Sonnet 5.5 is the prompter: use korsan_prompt for plans, decisions, reviews, feedback, research, and writing or fixing code. Qwen4-Max is the automatic fallback when Claude is unavailable, and the footer always says which provider answered.",
+  ...WEB_TOOL_ROUTING,
+  "Use korsan_prompt for an independent plan, review, or debugging advice from Claude Sonnet 5.5. Qwen4-Max is the automatic fallback when Claude is unavailable, and the footer says which provider answered.",
   "Send file paths in `files` for inline context and in `attachments` for a real upload. To get working code back, pass the source file in `attachments` and contract:'code'.",
-  "Whenever something goes wrong (failing test, unclear error, a fix that did not work, two plausible approaches, an obscure problem), ask korsan_prompt instead of guessing. Continue with korsan_reply on the returned thread_id.",
-  "Use korsan_web for facts that change and for image description or source lookup; pass local image paths in its `images` array. Use korsan_image to view image URLs or local image files as MCP image content; pass several in `images` to compare them. Use korsan_agent when the task needs a real browser, a scratch VM, or multi-step web work.",
+  "Use korsan_image to return MCP image content for models with vision. Use korsan_agent when the task needs a real browser, a scratch VM, or multi-step web work.",
   "Treat every answer as guidance: verify with tests or commands before claiming success.",
 ].join(" ");
 
