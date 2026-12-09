@@ -22,6 +22,18 @@ One MCP server + one browser extension combining **Claude**, **Qwen**, **Hark**,
 
 ## Install
 
+### Install with an AI coding agent
+
+Paste this into an agent with terminal access, such as the one you want to configure.
+
+```text
+Install KorsanProject/KorsanMCP for my OS using its official README. Configure my MCP client, set up the browser extension, and verify the connection with setup doctor. Guide me through any browser clicks or sign-in I need to do.
+```
+
+Use the agent's normal permission prompts for installation and configuration changes.
+
+### Install from the terminal
+
 Linux / macOS:
 
 ```sh
@@ -236,6 +248,18 @@ GPL-3.0. See [LICENSE](LICENSE).
 - Chrome'da şu sitelere giriş: claude.ai, qwen.com, hark.com/chat, google.com
 
 ### Kurulum
+
+#### AI ajanıyla kur
+
+Bu isteği terminal erişimi olan bir kodlama ajanına yapıştır.
+
+```text
+KorsanProject/KorsanMCP'yi resmi README'ye göre işletim sistemime kur. MCP istemcimi yapılandır, tarayıcı eklentisini hazırla ve setup doctor ile bağlantıyı doğrula. Tarayıcıda tıklamam veya giriş yapmam gerekirse adımları göster.
+```
+
+Kurulum ve yapılandırma değişiklikleri için ajanın kendi izin ekranlarını kullan.
+
+#### Terminalden kur
 
 Linux / macOS:
 

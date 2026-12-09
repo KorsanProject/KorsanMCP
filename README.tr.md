@@ -22,6 +22,18 @@
 
 ## Kurulum
 
+### AI ajanıyla kur
+
+Bu isteği terminal erişimi olan bir kodlama ajanına yapıştır.
+
+```text
+KorsanProject/KorsanMCP'yi resmi README'ye göre işletim sistemime kur. MCP istemcimi yapılandır, tarayıcı eklentisini hazırla ve setup doctor ile bağlantıyı doğrula. Tarayıcıda tıklamam veya giriş yapmam gerekirse adımları göster.
+```
+
+Kurulum ve yapılandırma değişiklikleri için ajanın kendi izin ekranlarını kullan.
+
+### Terminalden kur
+
 Linux / macOS:
 
 ```sh
