@@ -14,7 +14,15 @@ KorsanMCP is a local MCP server and browser extension that connects your AI clie
 Paste this into an AI coding agent that can run commands on your computer.
 
 ```text
-Run the quick setup from https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md, load the extension in my open browser, and verify the connection.
+Install KorsanMCP for this client. Run the command for my OS from the project directory.
+
+Windows PowerShell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1"))) -Agent
+
+macOS or Linux
+korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --agent
+
+Use the JSON result. Stop when ready is true. Ask for the client only if select_client appears. Report any required restart.
 ```
 
 Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step.

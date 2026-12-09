@@ -1,5 +1,6 @@
 param(
     [ValidateSet("list", "open", "install")][string]$Mode,
+    [switch]$PickWindow,
     [long]$Window,
     [int]$BrowserProcess,
     [string]$Page,
@@ -34,6 +35,8 @@ public static class KorsanWindows {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point point);
     [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point point);
     [DllImport("user32.dll")] static extern bool SetPhysicalCursorPos(int x, int y);
@@ -51,6 +54,23 @@ public static class KorsanWindows {
         var name = new StringBuilder(128);
         GetClassName(window, name, name.Capacity);
         return name.ToString();
+    }
+
+    public static void SetForegroundWithAlt(IntPtr window, uint processId) {
+        const byte alt = 0x12;
+        const uint keyUp = 2;
+        IntPtr front = GetForegroundWindow();
+        if (front == IntPtr.Zero || front == window) return;
+        foreach (int key in new[] { 0x10, 0x11, alt, 0x5b, 0x5c }) {
+            if (GetAsyncKeyState(key) < 0) return;
+        }
+        uint owner;
+        if (GetWindowThreadProcessId(window, out owner) == 0 || owner != processId || GetForegroundWindow() != front) return;
+
+        // Alt lets Windows accept a foreground request from a background process.
+        keybd_event(alt, 0, 0, UIntPtr.Zero);
+        try { SetForegroundWindow(window); }
+        finally { keybd_event(alt, 0, keyUp, UIntPtr.Zero); }
     }
 
     // Only click exposed title-bar space belonging to the selected window.
@@ -117,7 +137,7 @@ function Get-WindowProcessId([IntPtr]$Handle) {
     return $windowProcessId
 }
 
-if ($Mode -eq "list") {
+if ($Mode -eq "list" -or $PickWindow) {
     $front = [KorsanWindows]::GetForegroundWindow()
     $applications = @{}
     $windows = @(foreach ($handle in Get-WindowHandles) {
@@ -142,8 +162,22 @@ if ($Mode -eq "list") {
             foreground = ($handle -eq $front)
         }
     })
-    ConvertTo-Json -InputObject $windows -Compress
-    exit 0
+    [Console]::WriteLine((ConvertTo-Json -InputObject $windows -Compress))
+    if ($Mode -eq "list") { exit 0 }
+
+    $inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
+    try { $line = $inputReader.ReadLine() }
+    finally { $inputReader.Dispose() }
+    if (!$line) { exit 0 }
+    $request = ConvertFrom-Json -InputObject $line
+    $Window = $request.window
+    $BrowserProcess = $request.pid
+    $Page = $request.page
+    $Selection = $request.selection
+    $Family = $request.family
+    $ExtensionName = $request.name
+    $ExistingId = $request.extensionId
+    $ExtensionVersion = $request.version
 }
 
 function Finish([string]$Status, [string]$Action) {
@@ -169,16 +203,19 @@ foreach ($property in @([Windows.Automation.AutomationElement]::AutomationIdProp
         [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.AutomationElement]::IsOffscreenProperty,
         [Windows.Automation.AutomationElement]::IsEnabledProperty)) { $cache.Add($property) }
 
-function Find-Control($Root, [string[]]$Ids, [string[]]$Names, [Windows.Automation.ControlType[]]$Types = @()) {
+function Find-Control($Root, [string[]]$Ids, [string[]]$Names, [Windows.Automation.ControlType[]]$Types = @(),
+    [switch]$IncludeOffscreen, [string]$NamePattern) {
     $cache.Push()
     try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) }
     finally { $cache.Pop() }
     $byName = $null
     foreach ($element in $elements) {
         $state = $element.Cached
-        if ($state.IsOffscreen -or !$state.IsEnabled -or ($Types.Count -and $state.ControlType -notin $Types)) { continue }
+        if ((!$IncludeOffscreen -and $state.IsOffscreen) -or !$state.IsEnabled -or
+            ($Types.Count -and $state.ControlType -notin $Types)) { continue }
         if ($state.AutomationId -in $Ids) { return $element }
-        if (!$byName -and ([string]$state.Name).Replace('&', '') -in $Names) { $byName = $element }
+        if (!$byName -and (([string]$state.Name).Replace('&', '') -in $Names -or
+            ($NamePattern -and $state.Name -match $NamePattern))) { $byName = $element }
     }
     return $byName
 }
@@ -196,9 +233,29 @@ function Wait-For([scriptblock]$Check, [int]$Milliseconds) {
     } while ($watch.ElapsedMilliseconds -lt $Milliseconds)
 }
 
+function Test-BrowserForeground {
+    return [KorsanWindows]::GetForegroundWindow() -eq $target -and (Get-WindowProcessId $target) -eq $BrowserProcess
+}
+
+function Set-BrowserForeground {
+    if (![KorsanWindows]::IsWindowVisible($target) -or (Get-WindowProcessId $target) -ne $BrowserProcess) {
+        Finish "needs-input" $stage
+    }
+    if ([KorsanWindows]::IsIconic($target)) {
+        [void][KorsanWindows]::ShowWindowAsync($target, 9)
+        if (!(Wait-For { ![KorsanWindows]::IsIconic($target) } 600)) { Finish "needs-input" $stage }
+    }
+    if (Test-BrowserForeground) { return }
+    [void][KorsanWindows]::SetForegroundWindow($target)
+    if (Wait-For { Test-BrowserForeground } 150) { return }
+    [KorsanWindows]::SetForegroundWithAlt($target, $BrowserProcess)
+    if (Wait-For { Test-BrowserForeground } 250) { return }
+    if ((Get-WindowProcessId $target) -eq $BrowserProcess) { [void][KorsanWindows]::ClickVisibleCaption($target) }
+    if (!(Wait-For { Test-BrowserForeground } 380)) { Finish "needs-input" $stage }
+}
+
 function Send-BrowserKeys([string]$Keys) {
-    if ([KorsanWindows]::GetForegroundWindow() -ne $target -or
-        (Get-WindowProcessId $target) -ne $BrowserProcess) { Finish "needs-input" $stage }
+    if (!(Test-BrowserForeground)) { Finish "needs-input" $stage }
     [Windows.Forms.SendKeys]::SendWait($Keys)
 }
 
@@ -221,33 +278,28 @@ function Test-ExtensionPage([string]$Address) {
     return $Address -match '^(?!(?:https?|ftp|file)://)(?:[a-z][a-z0-9+.-]*://(?:my)?extensions/?|opera:extensions)$'
 }
 
-function Test-LoadedExtension($Root) {
-    if ($ExistingId -notmatch '^[a-p]{32}$' -or !$ExtensionVersion) { return $false }
-    $card = Find-Control $Root @($ExistingId) @("ID: $ExistingId")
+function Find-ExtensionCard($Root) {
+    $element = Find-Control $Root @($ExistingId) @() -IncludeOffscreen -NamePattern "(?:^|[:\uFF1A]\s*)$ExistingId\s*$"
     $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-    for ($depth = 0; $card -and $depth -lt 6; $depth++) {
-        if ($card.Current.AutomationId -eq $ExistingId) {
-            $version = Find-Control $card @() @($ExtensionVersion)
-            $enabled = Find-Control $card @("enableToggle") @()
-            $toggle = $null
-            return $version -and $enabled -and $enabled.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -and
-                $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On
-        }
-        $card = $walker.GetParent($card)
+    $idLabel = $false
+    for ($depth = 0; $element -and $depth -lt 8; $depth++) {
+        $id = $element.Current.AutomationId
+        if ($id -eq $ExistingId -or ($idLabel -and $id -eq "card")) { return $element }
+        if ($id -eq "extension-id") { $idLabel = $true }
+        $element = $walker.GetParent($element)
     }
-    return $false
+}
+
+function Test-ExtensionVersion($Card) {
+    $version = Find-Control $Card @("version") @($ExtensionVersion) -IncludeOffscreen
+    return $version -and ($version.Cached.Name -eq $ExtensionVersion -or
+        (Find-Control $version @() @($ExtensionVersion) -IncludeOffscreen))
 }
 
 try {
-    if ((Get-WindowProcessId $target) -ne $BrowserProcess) { Finish "needs-input" $stage }
-    if ([KorsanWindows]::IsIconic($target)) { [void][KorsanWindows]::ShowWindowAsync($target, 9) }
-    if ([KorsanWindows]::GetForegroundWindow() -ne $target) {
-        [void][KorsanWindows]::SetForegroundWindow($target)
-        if ([KorsanWindows]::GetForegroundWindow() -ne $target) { [void][KorsanWindows]::ClickVisibleCaption($target) }
-        if (!(Wait-For { [KorsanWindows]::GetForegroundWindow() -eq $target } 380)) { Finish "needs-input" $stage }
-    }
+    Set-BrowserForeground
     Send-BrowserKeys "^l"
-    $addressValue = Get-AddressValue
+    $addressValue = Wait-For { Get-AddressValue } 800
     if ($addressValue -and (Test-ExtensionPage $addressValue.Current.Value)) {
         Send-BrowserKeys "{ESC}"
     } else {
@@ -267,7 +319,6 @@ try {
 
     $root = [Windows.Automation.AutomationElement]::FromHandle($target)
     $stage = "load"
-    if ($Family -eq "chromium" -and (Test-LoadedExtension $root)) { Finish "already-loaded" "" }
     $button = [Windows.Automation.ControlType]::Button
     if ($Family -eq "chromium") {
         $loadNames = @("Load unpacked", "Load unpacked extension", [regex]::Unescape('Paketlenmemi\u015f \u00f6\u011fe y\u00fckle'),
@@ -280,7 +331,7 @@ try {
             $toggle = $null
             $click = $null
             $stage = "developer"
-            if (!$developer) { Finish "needs-input" $stage }
+            if (!$developer -or !(Test-BrowserForeground)) { Finish "needs-input" $stage }
             if ($developer.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
                 if ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) { $toggle.Toggle() }
             } elseif ($developer.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$click)) {
@@ -300,8 +351,36 @@ try {
         )
     }
     if (!$load) { $load = Wait-For { Find-Control $root $loadIds $loadNames @($button) } 1800 }
+    if ($Family -eq "chromium" -and $ExistingId -match '^[a-p]{32}$' -and $ExtensionVersion) {
+        $card = Wait-For { Find-ExtensionCard $root } 1000
+        if ($card) {
+            $stage = "reload"
+            $status = "already-loaded"
+            if (!(Test-ExtensionVersion $card)) {
+                $reloadNames = @("Reload", [regex]::Unescape('Yeniden y\u00fckle'), [regex]::Unescape('\u91cd\u65b0\u52a0\u8f7d'))
+                $reload = Find-Control $card @("dev-reload-button", "terminated-reload-button", "reload-button") $reloadNames @($button) -IncludeOffscreen
+                $invoke = $null
+                if (!$reload -or !(Test-BrowserForeground) -or
+                    !$reload.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+                    Finish "needs-input" $stage
+                }
+                $invoke.Invoke()
+                $card = Wait-For {
+                    $updated = Find-ExtensionCard $root
+                    if ($updated -and (Test-ExtensionVersion $updated)) { return $updated }
+                } 2300
+                if (!$card) { Finish "needs-input" $stage }
+                $status = "reloaded"
+            }
+            $enabled = Find-Control $card @("enableToggle", "enable-toggle") @() -IncludeOffscreen
+            $toggle = $null
+            if ($enabled -and $enabled.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -and
+                $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) { Finish "needs-input" "enable" }
+            Finish $status ""
+        }
+    }
     $invoke = $null
-    if (!$load -or [KorsanWindows]::GetForegroundWindow() -ne $target -or
+    if (!$load -or !(Test-BrowserForeground) -or
         !$load.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
         Finish "needs-input" $stage
     }

@@ -2,9 +2,33 @@
 
 Keep the desktop browser you use for Claude, Qwen, Hark, or Google AI Mode open. The installer configures your MCP client and sets up the extension in that browser's open profile. With several browsers open, bring the one you want to the foreground.
 
-If KorsanMCP is already installed and you want to use the existing connection, check `korsan_status` or `korsan-mcp setup doctor --json` first. When the requested connection is healthy, setup is complete. To load only the extension, run `korsan-mcp setup extension --install` with the installed launcher.
+## Install from an agent
+
+Run one command from the intended project directory. Agent setup detects the active client from the shell environment. It returns `select_client` when it needs a client profile. Use `-Client NAME` or `--client NAME` to choose explicitly. With the installed launcher, run `korsan-mcp setup quick --json`.
+
+From a KorsanMCP checkout, run `./scripts/install.ps1 -Agent` on Windows or `sh scripts/install.sh --agent` on macOS and Linux.
+
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1"))) -Agent
+```
+
+**macOS or Linux**
+
+```sh
+korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --agent
+```
+
+Agent setup reuses a compatible local installation when you leave the source unspecified. It also reuses a connected extension at the installed version when you leave the browser unspecified. Pass a source to request an install from that source, or a browser to set up a specific open browser.
+
+Agent setup uses the Codex CLI to add an absent Korsan MCP registration and reuses a matching entry. It returns `configure_client` when an existing entry needs review or automatic registration is unavailable. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+Stop when `ready` is `true`. Otherwise follow the JSON `actions` in order. Use `config.snippet` or the supplied `config.registration_command` for pending client setup. Use `browser.action`, `browser.page`, and `browser.select` for pending browser setup. When the browser action is `choose-browser`, identify the open browser and supply its name. Use `launch_command` for follow-up commands. Report a required client restart and verify the connection once after completing the actions.
 
 ## 1. Run one command
+
+For a manual check of an existing connection, use `korsan_status` or `korsan-mcp setup doctor --json`. To load only the extension, run `korsan-mcp setup extension --install` with the installed launcher.
 
 These examples use OpenCode. Use the active client's profile in place of `opencode`, for example `cursor`, `claude-desktop`, `claude-code`, or `vscode`. Use the user's project directory for a project client.
 
@@ -21,6 +45,7 @@ korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/K
 ```
 
 Run the local installer with the same options from an up-to-date checkout. When the archive server confirms the source is unchanged, quick setup reuses the installed files. Windows can reuse a connected Chromium extension after checking it in the selected profile.
+Windows quick setup also reuses a local checkout or archive when its installed files match. A change to the source or installation triggers a fresh copy.
 
 Quick setup writes supported JSON configs. If the client uses TOML or its own editor, use `-OpenExtensionSetup` or `--open-extension-setup` in place of quick mode, then register the printed stdio command with that client. If Node is missing or too old, install Node.js 20+ and retry. Use the absolute launcher path printed by the installer for any follow-up commands. [Client profiles](docs/guide.md#add-korsanmcp-to-an-mcp-client)
 

@@ -30,6 +30,7 @@ param(
     [string]$BinDir = $env:KORSAN_BIN_DIR,
     [string]$Client,
     [switch]$Quick,
+    [switch]$Agent,
     [string]$Browser,
     [string]$BrowserPath,
     [switch]$ConfigureClient,
@@ -46,16 +47,111 @@ $BinDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 
 function Fail([string]$Message) { throw $Message }
 
+if ($Agent) {
+    $Quick = $true
+    if (!$Client) { $Client = "auto" }
+}
 if ($Quick -and -not $Client) { Fail "-Quick requires -Client." }
 if ($ConfigureClient -and -not $Client) { Fail "-ConfigureClient requires -Client." }
 if ($BrowserPath -and -not $Browser) { Fail "-BrowserPath requires -Browser." }
 $browserArgs = @()
 if ($Browser) { $browserArgs += @("--browser", $Browser) }
 if ($BrowserPath) { $browserArgs += @("--browser-path", $BrowserPath) }
+$app = Join-Path $InstallDir "app"
+$launcher = Join-Path $BinDir "korsan-mcp.cmd"
+$payloadItems = @("mcp", "shared", "extension", "bin", "package.json", "README.md", "README.tr.md", "INSTALL.md", "docs", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md")
+$archiveRecord = Join-Path $app ".source-sha256"
+$archiveHash = $null
+
+function Test-InstalledApp {
+    if (!(Test-Path -LiteralPath (Join-Path $app "mcp\server.mjs") -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $app "mcp\setup.mjs") -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $app "extension\manifest.json") -PathType Leaf) -or
+        !(Test-Path -LiteralPath $launcher -PathType Leaf)) { return $false }
+    if ((Get-Item -LiteralPath $app -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    return !$Agent -or ((Test-Path -LiteralPath (Join-Path $app "mcp\agent-setup.mjs") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $app "mcp\lib\active-client.mjs") -PathType Leaf))
+}
+
+function Invoke-QuickSetup([switch]$Unchanged) {
+    if ($Agent) {
+        & node (Join-Path $app "mcp\agent-setup.mjs") $Client @browserArgs
+    } else {
+        $quickArgs = @()
+        if ($Unchanged) { $quickArgs += "--unchanged" }
+        & node (Join-Path $app "mcp\server.mjs") setup quick $Client @quickArgs @browserArgs
+    }
+    if ($LASTEXITCODE -ne 0) { Fail "Could not finish setup for $Client. See the setup error above." }
+}
+
+function Invoke-ReusedQuickSetup {
+    if (!$Agent) {
+        Write-Host "$AppName source is unchanged. Using the installed files."
+        Write-Host "  Launcher:  $launcher"
+    }
+    Invoke-QuickSetup -Unchanged
+}
+
+function Get-PayloadHash([string]$Root) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+        $pending = [Collections.Generic.Queue[string]]::new()
+        $records = [Collections.Generic.List[string]]::new()
+        foreach ($item in $payloadItems) {
+            $path = [IO.Path]::Combine($prefix, $item)
+            if ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)) { $pending.Enqueue($path) }
+        }
+        while ($pending.Count) {
+            $path = $pending.Dequeue()
+            $attributes = [IO.File]::GetAttributes($path)
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+            $relative = $path.Substring($prefix.Length)
+            if ($attributes -band [IO.FileAttributes]::Directory) {
+                $records.Add("directory " + $relative)
+                foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($path)) { $pending.Enqueue($child) }
+            } else {
+                $stream = [IO.File]::OpenRead($path)
+                try { $fileHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+                finally { $stream.Dispose() }
+                $records.Add($fileHash + " " + $relative)
+            }
+        }
+        $records.Sort([StringComparer]::Ordinal)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($records -join [Environment]::NewLine)
+        return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '')
+    } catch {
+        # If the payload cannot be read completely, use the normal install path.
+        return
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Get-LauncherLines([string]$ServerPath) {
+    # Use Node to escape paths with characters that may be interpreted in a file URI.
+    if ($ServerPath -cmatch '^[A-Za-z]:\\[A-Za-z0-9 ._()\\-]+$') {
+        $serverUri = [Uri]::new($ServerPath).AbsoluteUri
+    } else {
+        $serverUri = & node -e 'process.stdout.write(require(process.argv[1]).pathToFileURL(process.argv[2]).href)' node:url $ServerPath
+        if ($LASTEXITCODE -ne 0 -or !$serverUri) { Fail "Could not generate the launcher path." }
+    }
+    $serverUri = $serverUri.Replace("%", "%%")
+    @(
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        ('node --input-type=module -e "await import(process.argv[1])" "{0}" %*' -f $serverUri)
+    )
+}
 
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) { Fail "Node.js 20+ is required: https://nodejs.org/" }
-$nodeMajor = & node -p "process.versions.node.split('.')[0]"
+$nodeMajor = $null
+if ($Quick -and $node.CommandType -eq "Application" -and $node.Source -like "*.exe") {
+    $nodeInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($node.Source)
+    if ($nodeInfo.ProductName -eq "Node.js" -and $nodeInfo.FileMajorPart -gt 0) { $nodeMajor = $nodeInfo.FileMajorPart }
+}
+if (!$nodeMajor) { $nodeMajor = & node -p "process.versions.node.split('.')[0]" }
 if (-not $nodeMajor -or [int]$nodeMajor -lt 20) {
     Fail "Node.js 20+ is required (found $(& node -v))."
 }
@@ -64,26 +160,48 @@ if (-not $Source -and $PSScriptRoot) {
     $checkout = Split-Path $PSScriptRoot -Parent
     if (Test-Path (Join-Path $checkout "mcp\server.mjs")) { $Source = $checkout }
 }
+if ($Agent -and !$Source -and !$env:KORSAN_REPO -and !$env:KORSAN_REF -and (Test-InstalledApp)) {
+    Invoke-QuickSetup
+    return
+}
 if (-not $Source) {
     $repo = if ($env:KORSAN_REPO) { $env:KORSAN_REPO } else { "KorsanProject/KorsanMCP" }
     $ref = if ($env:KORSAN_REF) { $env:KORSAN_REF } else { "main" }
     $Source = "https://github.com/$repo/archive/$ref.zip"
 }
+if ($Source -match '^file://') { $Source = ([Uri]$Source).LocalPath }
+
+if ($Quick -and $Source -notmatch '^https?://') {
+    if (Test-Path -LiteralPath $Source -PathType Leaf) {
+        $archiveHash = (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash
+    }
+    if (Test-InstalledApp) {
+        $expectedPayload = $null
+        if ($archiveHash) {
+            $record = @(Get-Content -LiteralPath $archiveRecord -TotalCount 2 -ErrorAction SilentlyContinue)
+            if ($record.Count -eq 2 -and $record[0] -ceq $archiveHash) { $expectedPayload = $record[1] }
+        } elseif (Test-Path -LiteralPath $Source -PathType Container) {
+            $expectedPayload = Get-PayloadHash (Resolve-Path -LiteralPath $Source).ProviderPath
+        }
+        if ($expectedPayload -and $expectedPayload -ceq (Get-PayloadHash $app)) {
+            $lines = Get-LauncherLines (Join-Path $app "mcp\server.mjs")
+            $expectedLauncher = ($lines -join [Environment]::NewLine) + [Environment]::NewLine
+            if ((Get-Content -LiteralPath $launcher -Raw -ErrorAction SilentlyContinue) -ceq $expectedLauncher) {
+                Invoke-ReusedQuickSetup
+                return
+            }
+        }
+    }
+}
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("korsan-install-" + [Guid]::NewGuid().ToString("N"))
 $stage = $null
-$app = Join-Path $InstallDir "app"
-$launcher = Join-Path $BinDir "korsan-mcp.cmd"
 $sourceRecord = Join-Path $app ".source-etag"
 $downloadTag = $null
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
 function Get-SourceTag([string]$Url) {
-    if (!(Test-Path -LiteralPath (Join-Path $app "mcp\server.mjs") -PathType Leaf) -or
-        !(Test-Path -LiteralPath (Join-Path $app "mcp\setup.mjs") -PathType Leaf) -or
-        !(Test-Path -LiteralPath (Join-Path $app "extension\manifest.json") -PathType Leaf) -or
-        !(Test-Path -LiteralPath $launcher -PathType Leaf) -or !(Test-Path -LiteralPath $sourceRecord -PathType Leaf)) { return }
-    if ((Get-Item -LiteralPath $app -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    if (!(Test-InstalledApp) -or !(Test-Path -LiteralPath $sourceRecord -PathType Leaf)) { return }
     $record = @(Get-Content -LiteralPath $sourceRecord -TotalCount 2 -ErrorAction SilentlyContinue)
     if ($record.Count -eq 2 -and $record[0] -ceq $Url -and $record[1] -cmatch '^(W/)?"[!#-~]{1,250}"$') { return $record[1] }
 }
@@ -113,7 +231,7 @@ function Request-Archive([string]$Url, [string]$Archive) {
             return @{ etag = $lastTag }
         }
     }
-    Write-Host "Downloading $Url"
+    if (!$Agent) { Write-Host "Downloading $Url" }
     $ProgressPreference = "SilentlyContinue"
     Invoke-WebRequest -Uri $Url -OutFile $Archive -UseBasicParsing
     return @{}
@@ -122,7 +240,8 @@ function Request-Archive([string]$Url, [string]$Archive) {
 function Expand-Source([string]$Archive, [string]$Destination) {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     if ($archive -match '\.zip$') {
-        Expand-Archive -LiteralPath $archive -DestinationPath $Destination -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $Destination)
     } else {
         # Prefer Windows' bsdtar: Git's GNU tar reads "C:\..." as a remote host.
         $systemTar = Join-Path $env:SystemRoot "System32\tar.exe"
@@ -150,17 +269,12 @@ try {
         $archive = Join-Path $TempDir $archiveName
         $response = Request-Archive $Source $archive
         if ($response.unchanged) {
-            Write-Host "$AppName source is unchanged. Using the installed files."
-            Write-Host "  Launcher:  $launcher"
-            & node (Join-Path $app "mcp\server.mjs") setup quick $Client --unchanged @browserArgs
-            if ($LASTEXITCODE -ne 0) { Fail "Could not finish setup for $Client. See the setup error above." }
+            Invoke-ReusedQuickSetup
             return
         }
         $downloadTag = $response.etag
         Expand-Source -Archive $archive -Destination (Join-Path $TempDir "unpack")
         $sourceRoot = Find-SourceRoot (Join-Path $TempDir "unpack")
-    } elseif ($Source -match '^file://') {
-        $Source = ([Uri]$Source).LocalPath
     }
 
     if (-not $sourceRoot) {
@@ -181,7 +295,7 @@ try {
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     $stage = Join-Path $InstallDir (".app-stage-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage | Out-Null
-    foreach ($item in @("mcp", "shared", "extension", "bin", "package.json", "README.md", "README.tr.md", "INSTALL.md", "docs", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md")) {
+    foreach ($item in $payloadItems) {
         $from = Join-Path $sourceRoot $item
         if (Test-Path -LiteralPath $from) {
             Copy-Item -LiteralPath $from -Destination (Join-Path $stage $item) -Recurse -Force
@@ -192,13 +306,19 @@ try {
         !(Test-Path -LiteralPath (Join-Path $stage "extension\manifest.json") -PathType Leaf)) {
         Fail "The staged source is missing the server or browser extension."
     }
+    if ($Agent -and !(Test-Path -LiteralPath (Join-Path $stage "mcp\agent-setup.mjs") -PathType Leaf)) {
+        Fail "This source version does not support -Agent."
+    }
+    if ($Agent -and $Client -eq "auto" -and !(Test-Path -LiteralPath (Join-Path $stage "mcp\lib\active-client.mjs") -PathType Leaf)) {
+        Fail "This source version requires an explicit -Client for agent setup."
+    }
     if ((Test-Path -LiteralPath (Join-Path $app "extension-firefox\manifest.json") -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $stage "mcp\lib\browser-setup.mjs") -PathType Leaf)) {
         & node $stagedServer setup extension --browser firefox --json | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Could not prepare the Firefox-based extension." }
     }
     $package = Get-Content -LiteralPath (Join-Path $stage "package.json") -Raw | ConvertFrom-Json
-    if ($Client) {
+    if ($Client -and (!$Agent -or $Client -ne "auto")) {
         if ($Client.StartsWith("-") -or $Client -in @("doctor", "extension", "instructions", "quick")) { Fail "Invalid client profile: $Client" }
         if (!(Test-Path -LiteralPath (Join-Path $stage "mcp\setup.mjs") -PathType Leaf)) {
             Fail "This source version has no client setup command."
@@ -208,6 +328,12 @@ try {
     }
     if ($downloadTag) {
         [IO.File]::WriteAllLines((Join-Path $stage ".source-etag"), [string[]]@($Source, $downloadTag), [Text.UTF8Encoding]::new($false))
+    }
+    if ($archiveHash -and $archiveHash -ceq (Get-FileHash -LiteralPath $Source -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash) {
+        $payloadHash = Get-PayloadHash $stage
+        if ($payloadHash) {
+            [IO.File]::WriteAllLines((Join-Path $stage ".source-sha256"), [string[]]@($archiveHash, $payloadHash), [Text.Encoding]::ASCII)
+        }
     }
 
     $old = Join-Path $InstallDir "app.old"
@@ -237,21 +363,15 @@ try {
     $serverPath = Join-Path $app "mcp\server.mjs"
     $extensionPath = Join-Path $app "extension"
     # Keep the launcher ASCII even when the installation path contains Unicode.
-    $serverUri = & node -e 'process.stdout.write(require(process.argv[1]).pathToFileURL(process.argv[2]).href)' node:url $serverPath
-    if ($LASTEXITCODE -ne 0 -or !$serverUri) { Fail "Could not generate the launcher path." }
-    $serverUri = $serverUri.Replace("%", "%%")
-    $launcherLines = @(
-        "@echo off",
-        "setlocal DisableDelayedExpansion",
-        ('node --input-type=module -e "await import(process.argv[1])" "{0}" %*' -f $serverUri)
-    )
+    $launcherLines = Get-LauncherLines $serverPath
     Set-Content -LiteralPath $launcher -Value $launcherLines -Encoding ASCII
 
-    Write-Host "$AppName $($package.version) installed."
-    Write-Host "  Launcher:  $launcher"
+    if (!$Agent) {
+        Write-Host "$AppName $($package.version) installed."
+        Write-Host "  Launcher:  $launcher"
+    }
     if ($Quick) {
-        & node $serverPath setup quick $Client @browserArgs
-        if ($LASTEXITCODE -ne 0) { Fail "Could not finish setup for $Client. See the setup error above." }
+        Invoke-QuickSetup
         return
     }
     if ($OpenExtensionSetup) {
