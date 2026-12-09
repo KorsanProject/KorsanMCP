@@ -4,7 +4,7 @@ Keep the desktop browser you use for Claude, Qwen, Hark, or Google AI Mode open.
 
 ## Install from an agent
 
-Run one command from the intended project directory. Agent setup detects the active client from the shell environment. It returns `select_client` when it needs a client profile. Use `-Client NAME` or `--client NAME` to choose explicitly. With the installed launcher, run `korsan-mcp setup quick --json`.
+Run one command from the intended project directory. Agent setup detects the active client from the shell environment. It returns `select_client` when it needs a client profile. Use `-Client NAME` or `--client NAME` to choose explicitly. If the installed launcher is available and up to date, run `korsan-mcp setup quick --json` directly to skip the installer download.
 
 From a KorsanMCP checkout, run `./scripts/install.ps1 -Agent` on Windows or `sh scripts/install.sh --agent` on macOS and Linux.
 
@@ -20,7 +20,7 @@ From a KorsanMCP checkout, run `./scripts/install.ps1 -Agent` on Windows or `sh 
 korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --agent
 ```
 
-Agent setup reuses a compatible local installation when you leave the source unspecified. It also reuses a connected extension at the installed version when you leave the browser unspecified. Pass a source to request an install from that source, or a browser to set up a specific open browser.
+The downloaded agent installer reuses compatible installations at its release version or newer. It upgrades older installations and reuses a connected extension at the installed version when browser selection is automatic. Pass a source to install from that source or a browser to set up a specific open browser.
 
 Agent setup uses the Codex CLI to add an absent Korsan MCP registration and reuses a matching entry. It returns `configure_client` when an existing entry needs review or automatic registration is unavailable. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 

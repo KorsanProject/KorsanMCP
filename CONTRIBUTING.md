@@ -58,7 +58,7 @@ sh scripts/build-firefox.sh
 
 ## Browser extension releases
 
-Update the version in `package.json`, `shared/protocol.mjs`, and both extension manifests before tagging the release. Update the changelog for the same version.
+Update the version in `package.json`, `shared/protocol.mjs`, both extension manifests, and both installer scripts before tagging the release. Update the changelog for the same version.
 
 Run `pwsh -File scripts/package-extensions.ps1` to build the Chrome and Firefox ZIPs in `dist/extensions`. Pushing a version tag runs the tests and attaches the two extension ZIPs to the GitHub release. GitHub adds its source archive links automatically.
 

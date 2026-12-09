@@ -40,6 +40,14 @@ function mockBridgeHealth(context, getHealth) {
   });
 }
 
+test("standalone agent installers require the current package release", async () => {
+  const [windows, posix, metadata] = await Promise.all(["scripts/install.ps1", "scripts/install.sh", "package.json"]
+    .map(file => readFile(new URL("../" + file, import.meta.url), "utf8")));
+  assert.equal(windows.match(/^\$agentRelease = \[version\]"([^"]+)"$/m)?.[1], VERSION);
+  assert.equal(posix.match(/^AGENT_RELEASE="([^"]+)"$/m)?.[1], VERSION);
+  assert.equal(JSON.parse(metadata).version, VERSION);
+});
+
 test("setup generates commands for standard, editor, OpenCode, and Codex configurations", () => {
   for (const client of ["generic", "claude-desktop", "claude-code", "copilot", "cursor", "gemini", "kiro", "windsurf", "lm-studio", "cline", "roo"]) {
     const entry = JSON.parse(renderClient(client)).mcpServers.korsan;
@@ -341,12 +349,15 @@ test("agent quick setup detects Codex, registers Korsan once and preserves an ex
   let entry = null;
   let blocked = false;
   let denied = false;
+  let healthChecksDuringLookup = 0;
   const exec = context.mock.method(childProcess, "execFile", (command, args, options, callback) => {
     assert.equal(command, process.platform === "win32" ? "codex.exe" : "codex");
     if (blocked) throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
     if (args[1] === "get") {
       assert.deepEqual(args, ["mcp", "get", "korsan", "--json"]);
+      const initialHealthChecks = readHealth.mock.callCount();
       queueMicrotask(() => {
+        healthChecksDuringLookup += readHealth.mock.callCount() - initialHealthChecks;
         if (entry) callback(null, JSON.stringify(entry), "");
         else callback(Object.assign(new Error("missing"), { code: 1 }), "", "Error: No MCP server named 'korsan' found.\r\n");
       });
@@ -379,6 +390,7 @@ test("agent quick setup detects Codex, registers Korsan once and preserves an ex
   assert.equal(output().ready, true);
   assert.equal(output().config.changed, false);
   assert.equal(exec.mock.callCount(), 3);
+  assert.equal(healthChecksDuringLookup, 2);
 
   entry = { ...entry, transport: { type: "streamable_http", url: "https://example.com/mcp" } };
   assert.equal(await runSetup(["quick", "--json"]), 0);

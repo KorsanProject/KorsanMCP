@@ -39,6 +39,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $AppName = "KorsanMCP"
+$agentRelease = [version]"2.4.2"
 
 if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA "KorsanMCP" }
 if (-not $BinDir) { $BinDir = Join-Path $InstallDir "bin" }
@@ -71,6 +72,21 @@ function Test-InstalledApp {
     if ((Get-Item -LiteralPath $app -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
     return !$Agent -or ((Test-Path -LiteralPath (Join-Path $app "mcp\agent-setup.mjs") -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $app "mcp\lib\active-client.mjs") -PathType Leaf))
+}
+
+function Test-AgentRelease([string]$Value) {
+    $actual = $null
+    return $Value -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -and [version]::TryParse($Value, [ref]$actual) -and $actual -ge $agentRelease
+}
+
+function Test-InstalledAgentRelease {
+    if (!(Test-InstalledApp)) { return $false }
+    try {
+        $installedPackage = [IO.File]::ReadAllText((Join-Path $app "package.json")) | ConvertFrom-Json
+        return Test-AgentRelease $installedPackage.version
+    } catch {
+        return $false
+    }
 }
 
 function Invoke-QuickSetup([switch]$Unchanged) {
@@ -160,7 +176,8 @@ if (-not $Source -and $PSScriptRoot) {
     $checkout = Split-Path $PSScriptRoot -Parent
     if (Test-Path (Join-Path $checkout "mcp\server.mjs")) { $Source = $checkout }
 }
-if ($Agent -and !$Source -and !$env:KORSAN_REPO -and !$env:KORSAN_REF -and (Test-InstalledApp)) {
+$defaultAgentSource = $Agent -and !$Source -and !$env:KORSAN_REPO -and !$env:KORSAN_REF
+if ($defaultAgentSource -and (Test-InstalledAgentRelease)) {
     Invoke-QuickSetup
     return
 }
@@ -212,7 +229,7 @@ function Request-Archive([string]$Url, [string]$Archive) {
         $headers = Join-Path $TempDir "response-headers"
         $curlArgs = @('--location', '--fail', '--silent', '--show-error', '--connect-timeout', '5', '--output', $Archive,
             '--dump-header', $headers, '--write-out', '%{http_code}')
-        $etag = Get-SourceTag $Url
+        $etag = if (!$defaultAgentSource) { Get-SourceTag $Url }
         if ($etag) {
             $condition = Join-Path $TempDir "request-headers"
             Set-Content -LiteralPath $condition -Encoding ASCII -Value "If-None-Match: $etag"
@@ -312,12 +329,15 @@ try {
     if ($Agent -and $Client -eq "auto" -and !(Test-Path -LiteralPath (Join-Path $stage "mcp\lib\active-client.mjs") -PathType Leaf)) {
         Fail "This source version requires an explicit -Client for agent setup."
     }
+    $package = Get-Content -LiteralPath (Join-Path $stage "package.json") -Raw | ConvertFrom-Json
+    if ($defaultAgentSource -and !(Test-AgentRelease $package.version)) {
+        Fail "The source package version ($($package.version)) is older than the installer requires ($agentRelease), or invalid."
+    }
     if ((Test-Path -LiteralPath (Join-Path $app "extension-firefox\manifest.json") -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path $stage "mcp\lib\browser-setup.mjs") -PathType Leaf)) {
         & node $stagedServer setup extension --browser firefox --json | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Could not prepare the Firefox-based extension." }
     }
-    $package = Get-Content -LiteralPath (Join-Path $stage "package.json") -Raw | ConvertFrom-Json
     if ($Client -and (!$Agent -or $Client -ne "auto")) {
         if ($Client.StartsWith("-") -or $Client -in @("doctor", "extension", "instructions", "quick")) { Fail "Invalid client profile: $Client" }
         if (!(Test-Path -LiteralPath (Join-Path $stage "mcp\setup.mjs") -PathType Leaf)) {

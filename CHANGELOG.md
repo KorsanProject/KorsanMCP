@@ -7,6 +7,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-10
+
+### Changed
+
+- Run the initial bridge check alongside client configuration during agent setup.
+
+### Fixed
+
+- Upgrade older installs when running the default agent installer. Reuse current installs without downloading the source archive.
+
 ## [2.4.1] - 2026-12-09
 
 ### Added
@@ -121,6 +131,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.4.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.2
 [2.4.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.1
 [2.3.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.2
 [2.3.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.1

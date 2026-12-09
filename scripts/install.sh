@@ -8,6 +8,7 @@
 set -eu
 
 APP_NAME="KorsanMCP"
+AGENT_RELEASE="2.4.2"
 INSTALL_ROOT="${KORSAN_INSTALL_DIR:-$HOME/.korsan-mcp}"
 BIN_DIR="${KORSAN_BIN_DIR:-$HOME/.local/bin}"
 SOURCE="${KORSAN_SOURCE:-}"
@@ -123,11 +124,29 @@ if [ -n "$BROWSER" ]; then set -- --browser "$BROWSER"; fi
 if [ -n "$BROWSER_PATH" ]; then set -- "$@" --browser-path "$BROWSER_PATH"; fi
 
 command -v node >/dev/null 2>&1 || err "Node.js 20+ is required: https://nodejs.org/"
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || err "could not run node"
-[ "$NODE_MAJOR" -ge 20 ] 2>/dev/null || err "Node.js 20+ is required (found $(node -v 2>/dev/null || echo unknown))."
-
 APP_DIR="$INSTALL_ROOT/app"
 LAUNCHER="$BIN_DIR/korsan-mcp"
+
+package_info() {
+  node -p '
+    const [file, minimum] = process.argv.slice(1);
+    let version = "";
+    if (file) {
+      try {
+        const value = JSON.parse(require("node:fs").readFileSync(file, "utf8").replace(/^\uFEFF/, "")).version;
+        if (typeof value === "string") version = value;
+      } catch {}
+    }
+    let current = false;
+    if (/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
+      const actual = version.split(".").map(Number);
+      const required = minimum.split(".").map(Number);
+      const difference = actual.findIndex((part, i) => part !== required[i]);
+      current = difference === -1 || actual[difference] > required[difference];
+    }
+    [process.versions.node.split(".")[0], Number(current), version].join(" ");
+  ' "$1" "$AGENT_RELEASE"
+}
 
 installed_app() {
   [ ! -L "$APP_DIR" ] && [ -f "$APP_DIR/mcp/server.mjs" ] && [ -f "$APP_DIR/mcp/setup.mjs" ] &&
@@ -150,7 +169,17 @@ esac
 if [ -z "$SOURCE" ] && [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/../mcp/server.mjs" ]; then
   SOURCE="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 fi
-if [ "$AGENT" -eq 1 ] && [ -z "$SOURCE" ] && [ -z "${KORSAN_REPO:-}${KORSAN_REF:-}" ] && installed_app; then
+DEFAULT_AGENT_SOURCE=0
+INSTALLED_PACKAGE=""
+if [ "$AGENT" -eq 1 ] && [ -z "$SOURCE" ] && [ -z "${KORSAN_REPO:-}${KORSAN_REF:-}" ]; then
+  DEFAULT_AGENT_SOURCE=1
+  if installed_app; then INSTALLED_PACKAGE="$APP_DIR/package.json"; fi
+fi
+NODE_INFO="$(package_info "$INSTALLED_PACKAGE" 2>/dev/null)" || err "could not run node"
+NODE_MAJOR="${NODE_INFO%% *}"
+[ "$NODE_MAJOR" -ge 20 ] 2>/dev/null || err "Node.js 20+ is required (found $(node -v 2>/dev/null || echo unknown))."
+INSTALLED_INFO="${NODE_INFO#* }"
+if [ "${INSTALLED_INFO%% *}" = 1 ]; then
   run_quick_setup "$@"
   exit 0
 fi
@@ -214,7 +243,8 @@ case "$SOURCE" in
     archive="$TMP_DIR/source.tar.gz"
     case "$SOURCE" in *.zip) archive="$TMP_DIR/source.zip" ;; esac
     if [ "$QUICK" -eq 1 ]; then
-      etag="$(installed_tag)"
+      etag=""
+      if [ "$DEFAULT_AGENT_SOURCE" -eq 0 ]; then etag="$(installed_tag)"; fi
       code="$(request_archive "$etag")"
       if [ "$code" = 304 ] && [ -n "$etag" ] && [ "$(installed_tag)" = "$etag" ]; then
         if [ "$AGENT" -eq 0 ]; then
@@ -271,11 +301,17 @@ fi
 if [ "$AGENT" -eq 1 ] && [ "$CLIENT" = auto ] && [ ! -f "$STAGE/mcp/lib/active-client.mjs" ]; then
   err "this source version requires an explicit --client for agent setup"
 fi
+STAGE_INFO="$(package_info "$STAGE/package.json")" || err "invalid package metadata"
+STAGE_INFO="${STAGE_INFO#* }"
+VERSION="${STAGE_INFO#* }"
+[ -n "$VERSION" ] || err "invalid package metadata"
+if [ "$DEFAULT_AGENT_SOURCE" -eq 1 ] && [ "${STAGE_INFO%% *}" != 1 ]; then
+  err "the source package version ($VERSION) is older than the installer requires ($AGENT_RELEASE), or invalid"
+fi
 if [ -f "$APP_DIR/extension-firefox/manifest.json" ] && [ -f "$STAGE/mcp/lib/browser-setup.mjs" ]; then
   node "$STAGE/mcp/server.mjs" setup extension --browser firefox --json >/dev/null ||
     err "could not prepare the Firefox-based extension"
 fi
-VERSION="$(node -p 'require(process.argv[1]).version' "$STAGE/package.json")" || err "invalid package metadata"
 if [ -n "$CLIENT" ] && { [ "$AGENT" -eq 0 ] || [ "$CLIENT" != auto ]; }; then
   case "$CLIENT" in -*|doctor|extension|instructions|quick) err "invalid client profile: $CLIENT" ;; esac
   [ -f "$STAGE/mcp/setup.mjs" ] || err "this source version has no client setup command"

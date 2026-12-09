@@ -410,8 +410,7 @@ function printConfigResult(result) {
   if (result.backup) console.log("Backup " + result.backup);
 }
 
-async function quickReport(name, config, selection, useConnection) {
-  const initialHealth = useConnection ? await readBridgeHealth({ timeoutMs: 200 }) : undefined;
+async function quickReport(name, config, selection, initialHealth) {
   const family = initialHealth?.extensionFamily;
   let expectedVersion;
   if (initialHealth?.extension === true && ["chromium", "firefox"].includes(family)) {
@@ -465,11 +464,15 @@ async function quickSetup(name, options) {
   }
   const client = getClient(name);
   const selection = browserSelection(options.browser, options.executable);
-  const result = options.json ? await configureAgentClient(name, client) : await writeClientConfig(name);
   if (options.json) {
-    console.log(JSON.stringify(await quickReport(name, result, selection, options.browser === undefined)));
+    const [config, initialHealth] = await Promise.all([
+      configureAgentClient(name, client),
+      options.browser === undefined ? readBridgeHealth({ timeoutMs: 200 }) : undefined,
+    ]);
+    console.log(JSON.stringify(await quickReport(name, config, selection, initialHealth)));
     return 0;
   }
+  const result = await writeClientConfig(name);
   printConfigResult(result);
   const setup = await runBrowserSetup(selection, "install");
   await extensionSetup("--install", setup, { label: client.label, changed: result.changed });
