@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-09
+
+### Changed
+
+- Reuse installed files when the archive server confirms the source is unchanged.
+- Verify the browser connection during quick setup.
+
+### Fixed
+
+- Improve Windows automation for browser focus, extension controls, and the native file chooser.
+- Reuse an already connected extension when setup verifies it in the selected Chromium profile.
+
 ## [2.3.1] - 2026-12-09
 
 ### Fixed
@@ -94,6 +106,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.3.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.2
 [2.3.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.1
 [2.3.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.0
 [2.2.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.2.0
