@@ -32,11 +32,25 @@ let bridgeReady = false;
 let bridgeError = null;
 let bridgeReadyPromise = null;
 
-// start() binds the port and probes for an existing daemon, so a tool call that
-// arrives during that window must wait instead of reporting "no extension".
-async function ensureBridge() {
-  if (!bridgeReady && bridgeReadyPromise) await bridgeReadyPromise;
-  return bridgeReady;
+// Concurrent tools share a startup attempt. A later call can retry a failed bind.
+function ensureBridge() {
+  if (bridgeReady) return Promise.resolve(true);
+  if (!bridgeReadyPromise) {
+    bridgeReadyPromise = bridge.start()
+      .then((role) => {
+        bridgeReady = true;
+        bridgeError = null;
+        log("ready as " + role + " on port " + PORT);
+        return true;
+      })
+      .catch((err) => {
+        bridgeError = String((err && err.message) || err);
+        log("bridge failed: " + bridgeError);
+        return false;
+      })
+      .finally(() => { bridgeReadyPromise = null; });
+  }
+  return bridgeReadyPromise;
 }
 
 class ToolError extends Error {
@@ -656,6 +670,7 @@ async function runImage(args) {
 async function runStatus() {
   await ensureBridge().catch(() => {});
   const status = await bridge.describe();
+  if (bridgeError) status.last_error = bridgeError;
   const providers = {};
   if (status.extension_connected) {
     await Promise.all(Object.keys(PROVIDER_INFO).map(async (provider) => {
@@ -1039,15 +1054,7 @@ function startServer() {
   process.on("uncaughtException", (err) => log("uncaught: " + ((err && err.stack) || err)));
   process.on("unhandledRejection", (err) => log("unhandled: " + ((err && err.stack) || err)));
 
-  bridgeReadyPromise = bridge.start()
-    .then((role) => {
-      bridgeReady = true;
-      log("ready as " + role + " on port " + PORT);
-    })
-    .catch((err) => {
-      bridgeError = String((err && err.message) || err);
-      log("bridge failed: " + bridgeError);
-    });
+  void ensureBridge();
 }
 
 if (process.argv[2] === "setup") {

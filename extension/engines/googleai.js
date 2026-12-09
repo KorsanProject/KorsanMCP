@@ -42,7 +42,7 @@ function googleAiUuid() {
 }
 
 function googleAiLanguage(override = null) {
-  const raw = override || (typeof chrome !== 'undefined' && chrome.i18n && chrome.i18n.getUILanguage && chrome.i18n.getUILanguage()) || 'en';
+  const raw = override || (typeof korsanBrowser !== 'undefined' && korsanBrowser.i18n && korsanBrowser.i18n.getUILanguage && korsanBrowser.i18n.getUILanguage()) || 'en';
   return String(raw || 'en').replace('_', '-');
 }
 

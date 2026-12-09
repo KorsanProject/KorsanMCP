@@ -7,10 +7,13 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-09
+
 ### Added
 
 - Generate and install local MCP client configurations with one setup command.
 - Check the local bridge and browser extension connection with `setup doctor`.
+- Package the Chrome and Firefox add-ons as GitHub release ZIPs.
 
 ### Changed
 
@@ -19,6 +22,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
+- Connect directly to the local bridge when the MCP client uses an HTTP proxy.
+- Retry bridge startup after a temporary port conflict.
+- Start the Firefox background page with the browser's extension APIs.
 - Keep one browser connection during startup and reject pending requests promptly when it disconnects.
 - Transfer images up to the documented 20 MB limit and enforce that limit on the received image.
 - Keep Google AI Mode threads on their provider and include attachments on follow-up calls.
@@ -38,4 +44,5 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.1.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.1
 [2.0.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.0.0

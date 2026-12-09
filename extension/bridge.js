@@ -45,8 +45,8 @@
   async function setBadge(kind) {
     try {
       const color = kind === "ok" ? "#f59e0b" : kind === "error" ? "#ef4444" : "#9ca3af";
-      await chrome.action.setBadgeBackgroundColor({ color });
-      await chrome.action.setBadgeText({ text: kind === "ok" ? "K" : kind === "error" ? "!" : "" });
+      await korsanBrowser.action.setBadgeBackgroundColor({ color });
+      await korsanBrowser.action.setBadgeText({ text: kind === "ok" ? "K" : kind === "error" ? "!" : "" });
     } catch {
       // Badge is cosmetic.
     }
@@ -54,7 +54,7 @@
 
   async function loadUrl() {
     try {
-      const stored = await chrome.storage.local.get(PORT_KEY);
+      const stored = await korsanBrowser.storage.local.get(PORT_KEY);
       const port = Number(stored[PORT_KEY]) || DEFAULT_PORT;
       url = "ws://127.0.0.1:" + port + "/extension";
     } catch {
@@ -157,7 +157,7 @@
           t: "hello",
           name: NAME,
           role: "extension",
-          version: chrome.runtime.getManifest().version,
+          version: korsanBrowser.runtime.getManifest().version,
           providers: Object.keys(ENGINES),
         });
         if (heartbeat) clearInterval(heartbeat);

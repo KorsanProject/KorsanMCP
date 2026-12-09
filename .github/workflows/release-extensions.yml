@@ -1,0 +1,47 @@
+name: Release browser extensions
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run check
+      - run: npm test
+
+      - name: Publish Chrome and Firefox ZIPs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $repo = $env:GITHUB_REPOSITORY
+          $directory = Join-Path $env:RUNNER_TEMP 'korsan-extension-release'
+          $archives = @(& ./scripts/package-extensions.ps1 -Tag $tag -OutputDir $directory)
+          $names = @($archives | ForEach-Object { Split-Path $_ -Leaf })
+
+          $existing = gh release view $tag --repo $repo --json assets 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $uploaded = @(($existing | ConvertFrom-Json).assets | ForEach-Object { $_.name })
+            if ($uploaded | Where-Object { $_ -notin $names }) {
+              throw 'The existing release contains other uploaded assets.'
+            }
+            $missing = @($archives | Where-Object { (Split-Path $_ -Leaf) -notin $uploaded })
+            if ($missing.Count -eq 0) { exit 0 }
+            gh release upload $tag @missing --repo $repo
+            exit $LASTEXITCODE
+          }
+
+          $flags = @()
+          if ($tag -match '^v[0-9]+\.[0-9]+\.[0-9]+-') { $flags += '--prerelease' }
+          gh release create $tag @archives --repo $repo --verify-tag --generate-notes --title "KorsanMCP $tag" @flags
+          exit $LASTEXITCODE

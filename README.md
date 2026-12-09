@@ -81,8 +81,10 @@ ChatGPT web connects custom MCP servers over HTTP or SSE. KorsanMCP's setup prof
 
 ## Load the extension
 
+Download and extract the Chrome ZIP from [GitHub Releases](https://github.com/KorsanProject/KorsanMCP/releases), or use the extension directory printed by the installer. Keep the local MCP server installed on the same machine.
+
 1. `chrome://extensions` → Developer mode.
-2. Load unpacked → `<install>/extension` (or repo `extension`).
+2. Load unpacked → the directory containing `manifest.json`.
 3. Reload after any file change.
 
 Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected providers (`2/4`); clicking never opens a page.
@@ -90,6 +92,8 @@ Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected provider
 ## Verify
 
 Start KorsanMCP from your client and run `korsan-mcp setup doctor` to check the bridge and browser extension.
+
+A running KorsanMCP bridge can be shared by multiple MCP clients. If the client reported a port conflict, update KorsanMCP and restart the client so it can check the local bridge again.
 
 1. `korsan_status` → `bridge.extension_connected: true`, 4 providers.
 2. `korsan_prompt { "task": "say hi in one sentence", "contract": "none" }` → `provider: claude`.
@@ -146,6 +150,8 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
 Removes `app`, `app.old`, and the launcher; keeps `threads.json` and Chrome sessions. Pass `--remove-path` / `-RemovePath` to clean PATH.
 
 ## Firefox
+
+The Firefox ZIP in Releases can be extracted and loaded through `about:debugging` → This Firefox → Load Temporary Add-on. Select its `manifest.json`.
 
 Build and load the Firefox variant:
 
@@ -221,8 +227,10 @@ Kurucu, başlatıcı ile Chrome eklentisinin yollarını gösterir.
 
 ### Eklentiyi yükle
 
+Releases bölümündeki Chrome ZIP'ini çıkart veya kurucunun gösterdiği eklenti klasörünü kullan.
+
 1. `chrome://extensions` → Developer mode.
-2. Load unpacked → `<kurulum>/extension` (veya repo `extension`).
+2. Load unpacked → `manifest.json` içeren klasör.
 3. Dosya değişince Reload.
 
 ### Doğrula
