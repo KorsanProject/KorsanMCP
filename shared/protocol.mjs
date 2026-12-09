@@ -1,4 +1,4 @@
-export const VERSION = "2.3.0";
+export const VERSION = "2.3.1";
 export const PROTOCOL_VERSION = "2025-06-18";
 export const HOST = "127.0.0.1";
 export const PORT = Number(process.env.KORSAN_MCP_PORT) || 8790;

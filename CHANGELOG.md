@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-09
+
+### Fixed
+
+- Select an open browser window during quick setup and load the extension in its existing profile on Windows.
+- Show the remaining browser action and exact extension path when desktop automation needs help.
+
+### Added
+
+- Install just the browser extension with `setup extension --install`.
+- Recognize 80 Chromium and Firefox browser profiles and detect compatible unlisted forks by engine.
+
 ## [2.3.0] - 2026-12-09
 
 ### Added
@@ -82,6 +94,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.3.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.1
 [2.3.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.0
 [2.2.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.2.0
 [2.1.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.1.2
