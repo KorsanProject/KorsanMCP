@@ -7,6 +7,21 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-09
+
+### Added
+
+- Detect the active MCP client in agent setup and return setup actions in one JSON result.
+
+### Changed
+
+- Speed up Windows setup by reusing matching local installations and running browser setup in one PowerShell process.
+
+### Fixed
+
+- Focus the selected browser and reload outdated Chromium extensions by ID.
+- Report installed, bridge, and extension versions and identify when the client needs a restart.
+
 ## [2.3.2] - 2026-12-09
 
 ### Changed
@@ -106,6 +121,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.4.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.1
 [2.3.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.2
 [2.3.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.1
 [2.3.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.0
