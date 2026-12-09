@@ -3,7 +3,7 @@ import { acceptWebSocket } from "./ws.mjs";
 import { HOST, PORT } from "../../shared/protocol.mjs";
 
 const MAX_BODY = 80 * 1024 * 1024;
-const BRIDGE_NAME = "korsan-mcp-bridge";
+export const BRIDGE_NAME = "korsan-mcp-bridge";
 
 function fail(message, code) {
   const error = new Error(message);

@@ -15,6 +15,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [20, 22]
+        include:
+          - os: macos-latest
+            node: 22
 
     steps:
       - name: Checkout
@@ -30,3 +33,32 @@ jobs:
 
       - name: Smoke tests
         run: npm test
+
+      - name: POSIX install and setup
+        if: matrix.node == 22 && runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_root="$(mktemp -d)"
+          trap 'rm -rf "$test_root"' EXIT
+          KORSAN_INSTALL_DIR="$test_root/Korsan ' install" KORSAN_BIN_DIR="$test_root/bin" sh scripts/install.sh --client opencode
+          "$test_root/bin/korsan-mcp" setup cursor | node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { existsSync, readFileSync } from "node:fs";
+            const server = JSON.parse(readFileSync(0, "utf8")).mcpServers.korsan;
+            assert.equal(server.command, process.execPath);
+            assert.ok(existsSync(server.args[0]));
+          '
+
+      - name: Windows install and setup
+        if: matrix.node == 22 && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $testRoot = Join-Path $env:RUNNER_TEMP ("korsan-setup-" + [guid]::NewGuid().ToString("N"))
+          $install = Join-Path $testRoot "Kurulum [Türkçe] ' %20"
+          $bin = Join-Path $testRoot "launcher bin"
+          & ./scripts/install.ps1 -InstallDir $install -BinDir $bin -Client opencode
+          $config = & (Join-Path $bin "korsan-mcp.cmd") setup cursor | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $config.mcpServers.korsan.args[0] -ne (Join-Path $install "app\mcp\server.mjs")) {
+            throw "The launcher did not resolve the installed server"
+          }

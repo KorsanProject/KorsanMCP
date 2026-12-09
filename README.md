@@ -41,52 +41,43 @@ sh scripts/install.sh
 # Windows: powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-After install, the script prints a short summary and offers setup options (Add to OpenCode, show MCP config, show extension path).
+The installer prints the launcher and Chrome extension paths. Pass `--client cursor` on Linux or macOS, or `-Client cursor` in PowerShell, to print a client configuration during installation.
 
-## Add the MCP
+From a checkout you can also install the launcher with `npm install -g .`. Run `korsan-mcp setup --help` to see the bundled extension path.
 
-### OpenCode
+## Add KorsanMCP to an MCP client
 
-Add to the `mcp` section of `opencode.json`:
+Run the launcher shown by the installer. From a checkout, start the same setup command with `node mcp/server.mjs setup`.
 
-```json
-{
-  "mcp": {
-    "korsan": {
-      "type": "local",
-      "command": ["node", "/path/to/KorsanMCP/app/mcp/server.mjs"],
-      "enabled": true
-    }
-  }
-}
+```sh
+korsan-mcp setup --list
+korsan-mcp setup cursor
+korsan-mcp setup cursor --write
 ```
 
-On Windows with the installed launcher:
+The middle command prints a configuration with absolute paths to Node.js and the server. The last command merges it into Cursor's user configuration, preserves other servers, and backs up the original file when it changes. Supply an explicit file with `--write FILE` to choose another JSON configuration. For a file with JSONC comments or a TOML configuration, merge the printed snippet in the client's editor.
 
-```json
-{
-  "mcp": {
-    "korsan": {
-      "type": "local",
-      "command": ["C:\\Users\\USER\\AppData\\Local\\KorsanMCP\\bin\\korsan-mcp.cmd"],
-      "enabled": true
-    }
-  }
-}
-```
+| Client | Setup profile | Configuration |
+|---|---|---|
+| Claude Desktop | `claude-desktop` | User `claude_desktop_config.json` |
+| Claude Code | `claude-code` | Project `.mcp.json` |
+| Codex | `codex` | `[mcp_servers.korsan]` in `config.toml` |
+| GitHub Copilot | `copilot` | Native Copilot user config `mcp-config.json`. For a workspace, supply `--write .mcp.json`. |
+| VS Code editor-managed MCP | `vscode` | Workspace `.vscode/mcp.json` |
+| Cursor and Grok Build Agents Window | `cursor` | User `~/.cursor/mcp.json` |
+| Grok Build Terminal UI | `grok` | `[mcp_servers.korsan]` in `config.toml` |
+| Gemini CLI | `gemini` | User `~/.gemini/settings.json` |
+| Kiro IDE and CLI | `kiro` | User `~/.kiro/settings/mcp.json` |
+| OpenCode | `opencode` or `opencode-v1` | User OpenCode config. Select the profile for your OpenCode version. |
+| Windsurf / Devin Desktop | `windsurf` | Open the MCP configuration from the app's settings |
+| LM Studio | `lm-studio` | Program → Install → Edit mcp.json |
+| Cline | `cline` | Open the MCP server configuration from Cline |
+| Roo Code | `roo` | Workspace `.roo/mcp.json` |
+| Other local MCP clients | `generic` | Add the generated command and arguments as a stdio server |
 
-### Claude Desktop / generic MCP clients
+Native Copilot and VS Code editor-managed configurations use different formats. OpenCode V2 groups server entries under `mcp.servers`. [Copilot and VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode migration guide](https://opencode.ai/docs/migrate-v1/#mcp-servers)
 
-```json
-{
-  "mcpServers": {
-    "korsan": {
-      "command": "node",
-      "args": ["/path/to/KorsanMCP/app/mcp/server.mjs"]
-    }
-  }
-}
-```
+ChatGPT web connects custom MCP servers over HTTP or SSE. KorsanMCP's setup profiles use local stdio. [ChatGPT custom MCP server documentation](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
 ## Load the extension
 
@@ -97,6 +88,8 @@ On Windows with the installed launcher:
 Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected providers (`2/4`); clicking never opens a page.
 
 ## Verify
+
+Start KorsanMCP from your client and run `korsan-mcp setup doctor` to check the bridge and browser extension.
 
 1. `korsan_status` → `bridge.extension_connected: true`, 4 providers.
 2. `korsan_prompt { "task": "say hi in one sentence", "contract": "none" }` → `provider: claude`.
@@ -220,52 +213,11 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1 | iex
 ```
 
-Kurulumdan sonra betik kısa bir özet gösterir ve kurulum seçenekleri sunar (OpenCode'a ekle, MCP config göster, eklenti yolunu göster).
+Kurucu, başlatıcı ile Chrome eklentisinin yollarını gösterir.
 
 ### MCP'yi ekle
 
-#### OpenCode
-
-`opencode.json` içindeki `mcp` bölümüne ekleyin:
-
-```json
-{
-  "mcp": {
-    "korsan": {
-      "type": "local",
-      "command": ["node", "/yol/KorsanMCP/app/mcp/server.mjs"],
-      "enabled": true
-    }
-  }
-}
-```
-
-Windows'ta kurulum başlatıcısıyla:
-
-```json
-{
-  "mcp": {
-    "korsan": {
-      "type": "local",
-      "command": ["C:\\Users\\KULLANICI\\AppData\\Local\\KorsanMCP\\bin\\korsan-mcp.cmd"],
-      "enabled": true
-    }
-  }
-}
-```
-
-#### Claude Desktop / genel MCP istemcileri
-
-```json
-{
-  "mcpServers": {
-    "korsan": {
-      "command": "node",
-      "args": ["/yol/KorsanMCP/app/mcp/server.mjs"]
-    }
-  }
-}
-```
+`korsan-mcp setup --list` ile istemci profilini bul. `korsan-mcp setup cursor` ayarı yazdırır, `korsan-mcp setup cursor --write` ise Cursor'ın kullanıcı dosyasına ekler. İstemci tablosu ve örnekler [Türkçe kurulum rehberinde](README.tr.md).
 
 ### Eklentiyi yükle
 
@@ -274,6 +226,8 @@ Windows'ta kurulum başlatıcısıyla:
 3. Dosya değişince Reload.
 
 ### Doğrula
+
+İstemciyi başlatıp köprü ile tarayıcı eklentisini `korsan-mcp setup doctor` komutuyla kontrol et.
 
 1. `korsan_status` → `bridge.extension_connected: true`, 4 sağlayıcı.
 2. `korsan_prompt { "task": "tek cümleyle merhaba de", "contract": "none" }` → `provider: claude`.

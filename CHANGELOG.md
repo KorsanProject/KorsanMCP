@@ -7,6 +7,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- Generate and install local MCP client configurations with one setup command.
+- Check the local bridge and browser extension connection with `setup doctor`.
+
+### Changed
+
+- Use the same client setup on Windows, Linux, and macOS.
+- Stage installations on the destination drive and print the extension and launcher paths without an interactive menu.
+
 ### Fixed
 
 - Keep one browser connection during startup and reject pending requests promptly when it disconnects.

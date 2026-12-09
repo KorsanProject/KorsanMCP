@@ -11,6 +11,7 @@ APP_NAME="KorsanMCP"
 INSTALL_ROOT="${KORSAN_INSTALL_DIR:-$HOME/.korsan-mcp}"
 BIN_DIR="${KORSAN_BIN_DIR:-$HOME/.local/bin}"
 SOURCE="${KORSAN_SOURCE:-}"
+CLIENT=""
 DEFAULT_REPO="${KORSAN_REPO:-KorsanProject/KorsanMCP}"
 DEFAULT_REF="${KORSAN_REF:-main}"
 
@@ -22,12 +23,13 @@ usage() {
 KorsanMCP installer
 
 Usage:
-  sh scripts/install.sh [--source PATH|URL]
+  sh scripts/install.sh [--source PATH|URL] [--client NAME]
 
 Options:
   --source PATH|URL   KorsanMCP checkout directory, or a .tar.gz/.zip archive/URL.
                       Defaults to the checkout this script lives in, then the
                       GitHub archive of KORSAN_REPO/KORSAN_REF.
+  --client NAME       Print the configuration for this MCP client after installation.
   -h, --help          Show this help.
 
 Environment:
@@ -50,6 +52,11 @@ while [ "$#" -gt 0 ]; do
       SOURCE="${1#*=}"
       shift
       ;;
+    --client)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || err "--client needs a client name"
+      CLIENT="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -63,7 +70,6 @@ done
 command -v node >/dev/null 2>&1 || err "Node.js 20+ is required: https://nodejs.org/"
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || err "could not run node"
 [ "$NODE_MAJOR" -ge 20 ] 2>/dev/null || err "Node.js 20+ is required (found $(node -v 2>/dev/null || echo unknown))."
-command -v tar >/dev/null 2>&1 || err "tar is required."
 
 SCRIPT_DIR=""
 case "$0" in
@@ -77,8 +83,14 @@ if [ -z "$SOURCE" ]; then
 fi
 
 TMP_DIR="$(mktemp -d)"
-cleanup() { rm -rf "$TMP_DIR"; }
-trap cleanup EXIT INT TERM
+STAGE=""
+cleanup() {
+  if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then rm -rf "$STAGE"; fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 extract_archive() {
   archive="$1"
@@ -90,6 +102,7 @@ extract_archive() {
       unzip -q "$archive" -d "$dest"
       ;;
     *)
+      command -v tar >/dev/null 2>&1 || err "tar is required for .tar.gz sources"
       tar -xzf "$archive" -C "$dest"
       ;;
   esac
@@ -129,109 +142,55 @@ if [ -z "$SRC_ROOT" ]; then
   fi
 fi
 
-STAGE="$TMP_DIR/app"
-mkdir -p "$STAGE"
+mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
+INSTALL_ROOT="$(CDPATH= cd -- "$INSTALL_ROOT" && pwd -P)"
+BIN_DIR="$(CDPATH= cd -- "$BIN_DIR" && pwd -P)"
+STAGE="$(mktemp -d "$INSTALL_ROOT/.app-stage.XXXXXX")"
 for item in mcp shared extension bin package.json README.md README.tr.md LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md; do
   if [ -e "$SRC_ROOT/$item" ]; then
     cp -R "$SRC_ROOT/$item" "$STAGE/"
   fi
 done
-[ -f "$STAGE/mcp/server.mjs" ] || err "install failed: mcp/server.mjs is missing from the staged copy"
+[ -f "$STAGE/mcp/server.mjs" ] && [ -f "$STAGE/extension/manifest.json" ] || err "the staged source is missing the server or browser extension"
+VERSION="$(node -p 'require(process.argv[1]).version' "$STAGE/package.json")" || err "invalid package metadata"
+if [ -n "$CLIENT" ]; then
+  case "$CLIENT" in -*|doctor) err "invalid client profile: $CLIENT" ;; esac
+  [ -f "$STAGE/mcp/setup.mjs" ] || err "this source version has no client setup command"
+  node "$STAGE/mcp/server.mjs" setup "$CLIENT" >/dev/null || err "invalid client profile: $CLIENT"
+fi
 
-mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
 APP_DIR="$INSTALL_ROOT/app"
 OLD_DIR="$INSTALL_ROOT/app.old"
-rm -rf "$OLD_DIR"
+for slot in "$APP_DIR" "$OLD_DIR"; do
+  if [ -e "$slot" ] || [ -L "$slot" ]; then
+    [ ! -L "$slot" ] && [ -f "$slot/mcp/server.mjs" ] || err "not a KorsanMCP installation: $slot"
+  fi
+done
 if [ -d "$APP_DIR" ]; then
+  if [ -d "$OLD_DIR" ]; then rm -rf "$OLD_DIR"; fi
   mv "$APP_DIR" "$OLD_DIR" || err "could not move the old install aside: $APP_DIR"
 fi
 if ! mv "$STAGE" "$APP_DIR"; then
-  if [ -d "$OLD_DIR" ]; then mv "$OLD_DIR" "$APP_DIR"; fi
+  if [ -d "$OLD_DIR" ] && [ ! -e "$APP_DIR" ]; then mv "$OLD_DIR" "$APP_DIR"; fi
   err "could not install into $APP_DIR"
 fi
-rm -rf "$OLD_DIR"
+if [ -d "$OLD_DIR" ]; then rm -rf "$OLD_DIR"; fi
 
+SERVER="$APP_DIR/mcp/server.mjs"
+EXT_DIR="$APP_DIR/extension"
 LAUNCHER="$BIN_DIR/korsan-mcp"
-cat > "$LAUNCHER" <<EOF
-#!/usr/bin/env sh
-exec node "$APP_DIR/mcp/server.mjs" "\$@"
-EOF
+quoted_server="$(printf '%s' "$SERVER" | sed "s/'/'\\\\''/g")"
+printf '%s\n' '#!/usr/bin/env sh' "exec node '$quoted_server' \"\$@\"" > "$LAUNCHER"
 chmod +x "$LAUNCHER"
 
-VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$APP_DIR/package.json" 2>/dev/null | head -n 1)"
-[ -n "$VERSION" ] || VERSION="unknown"
-
-EXT_DIR="$APP_DIR/extension"
-SERVER="$APP_DIR/mcp/server.mjs"
-
-opencode_config_path() {
-  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
-    printf '%s\n' "$XDG_CONFIG_HOME/opencode/opencode.json"
-  else
-    printf '%s\n' "$HOME/.config/opencode/opencode.json"
-  fi
-}
-
-add_to_opencode() {
-  cfg="$(opencode_config_path)"
-  cfg_dir="$(dirname "$cfg")"
-  mkdir -p "$cfg_dir"
-  KORSAN_CFG="$cfg" KORSAN_LAUNCHER="$LAUNCHER" node -e '
-const fs=require("fs");
-const p=process.env.KORSAN_CFG;
-const launcher=process.env.KORSAN_LAUNCHER;
-let cfg={};
-if(fs.existsSync(p)){
-  try{ cfg=JSON.parse(fs.readFileSync(p,"utf8")); }
-  catch(e){ console.error("Could not read existing opencode.json; add manually."); process.exit(2); }
-}
-cfg.mcp = cfg.mcp && typeof cfg.mcp==="object" ? cfg.mcp : {};
-cfg.mcp.korsan = { type:"local", command:[launcher], enabled:true };
-if(fs.existsSync(p)) fs.copyFileSync(p, p+".bak-korsan");
-fs.writeFileSync(p, JSON.stringify(cfg,null,2)+"\n");
-console.log("Added to OpenCode config: "+p);
-' || {
-    say "OpenCode (opencode.json > mcp):"
-    printf '{\n  "mcp": {\n    "korsan": {\n      "type": "local",\n      "command": ["%s"],\n      "enabled": true\n    }\n  }\n}\n' "$LAUNCHER"
-  }
-}
-
-show_configs() {
-  say ""
-  say "OpenCode (opencode.json > mcp):"
-  printf '{\n  "mcp": {\n    "korsan": {\n      "type": "local",\n      "command": ["%s"],\n      "enabled": true\n    }\n  }\n}\n' "$LAUNCHER"
-  say ""
-  say "Claude Desktop / generic MCP (mcpServers):"
-  printf '{\n  "mcpServers": {\n    "korsan": {\n      "command": "node",\n      "args": ["%s"]\n    }\n  }\n}\n' "$SERVER"
-}
-
-say ""
 say "$APP_NAME $VERSION installed."
 say "  Extension: $EXT_DIR"
 say "  Launcher:  $LAUNCHER"
-
-if [ -t 0 ] || [ -c /dev/tty ]; then
-  while :; do
-    say ""
-    say "Next step:"
-    say "  1) Add to OpenCode"
-    say "  2) Show MCP config"
-    say "  3) Show extension path"
-    say "  4) Exit"
-    printf "Choice [1-4]: "
-    choice=""
-    if [ -t 0 ]; then read -r choice || choice="4"; else read -r choice < /dev/tty || choice="4"; fi
-    case "$choice" in
-      1) add_to_opencode ;;
-      2) show_configs ;;
-      3) say "Extension: $EXT_DIR"; say "chrome://extensions -> Developer mode -> Load unpacked" ;;
-      4) break ;;
-      *) say "Invalid choice." ;;
-    esac
-  done
+say "Load the extension via chrome://extensions, Developer mode, Load unpacked."
+if [ -n "$CLIENT" ]; then
+  node "$SERVER" setup "$CLIENT"
+elif [ -f "$APP_DIR/mcp/setup.mjs" ]; then
+  say "Run the launcher with setup --list to see the supported clients."
 else
-  say ""
-  say "OpenCode (opencode.json > mcp):"
-  printf '{\n  "mcp": {\n    "korsan": {\n      "type": "local",\n      "command": ["%s"],\n      "enabled": true\n    }\n  }\n}\n' "$LAUNCHER"
-  say "Extension: chrome://extensions -> Developer mode -> Load unpacked -> $EXT_DIR"
+  node -e 'const launch = { command: process.execPath, args: [process.argv[1]] }; console.log(JSON.stringify({ mcpServers: { korsan: launch } }, null, 2));' "$SERVER"
 fi
