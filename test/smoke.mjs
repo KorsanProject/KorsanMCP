@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
+import { Bridge } from "../mcp/lib/bridge.mjs";
+import { encodeFrame, WsConnection } from "../mcp/lib/ws.mjs";
 import { LIMITS } from "../shared/protocol.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -99,6 +103,37 @@ check("manifest covers every provider host", () => {
   }
 });
 
+check("WebSocket reassembles messages across reads and continuation frames", () => {
+  const socket = new EventEmitter();
+  const connection = new WsConnection(socket);
+  const messages = [];
+  connection.onmessage = (message) => messages.push(message);
+
+  const prefix = "repeated text ".repeat(12);
+  const first = encodeFrame(0x1, prefix);
+  first[0] &= 0x7f;
+  const rest = Buffer.concat([encodeFrame(0x0, "end"), encodeFrame(0x1, "another message")]);
+  socket.emit("data", first.subarray(0, 1));
+  socket.emit("data", first.subarray(1, 3));
+  socket.emit("data", first.subarray(3, 8));
+  socket.emit("data", Buffer.concat([first.subarray(8), rest]));
+  assert.deepEqual(messages, [prefix + "end", "another message"]);
+});
+
+check("Google AI encodes inline images without duplicating the data URL", async () => {
+  const sandbox = { atob, btoa, TextEncoder };
+  sandbox.self = sandbox;
+  vm.runInNewContext(read("extension/engines/googleai.js"), sandbox);
+  const bytes = Buffer.alloc(65 * 1024, 42);
+  const base64 = bytes.toString("base64");
+  const image = await sandbox.GoogleAiEngine.fetchImage({ url: "data:image/png;base64," + base64 });
+  assert.equal(image.ok, true);
+  assert.equal(image.mimeType, "image/png");
+  assert.equal(image.size, bytes.length);
+  assert.equal(image.base64, base64);
+  assert.equal(image.url, undefined);
+});
+
 // ---------------------------------------------------------------------------
 // 2. Boot the real MCP server and a fake extension, then drive every tool.
 // ---------------------------------------------------------------------------
@@ -168,7 +203,6 @@ async function waitForBridge() {
 let claudeMode = "ok";
 let seen = [];
 const sockets = [];
-let bridgeContext = null;
 
 class TrackedWebSocket extends WebSocket {
   constructor(url) {
@@ -231,19 +265,24 @@ function stubEngines() {
       },
       status: async () => ({ mode: "api", busy: false, last: null }),
       stop: async () => ({ ok: true, stopped: true }),
-      fetchImage: async () => ({ ok: true, url: "https://example.com/x.png", mimeType: "image/png", size: 3, base64: Buffer.from([137, 80, 78]).toString("base64") }),
+      fetchImage: async ({ url }) => {
+        const oversized = url.endsWith("/oversized.png");
+        const size = oversized ? LIMITS.maxAttachmentBytes + 1 : LIMITS.maxAttachmentBytes;
+        const bytes = oversized || url.endsWith("/large.png") ? Buffer.alloc(size, 42) : Buffer.from([137, 80, 78]);
+        return { ok: true, url, mimeType: "image/png", size: oversized ? 3 : bytes.length, base64: bytes.toString("base64") };
+      },
     },
   };
 }
 
-async function startFakeExtension() {
+function createFakeExtension(WebSocketType = TrackedWebSocket) {
   const sandbox = {
     console,
     setTimeout,
     clearTimeout,
     setInterval,
     clearInterval,
-    WebSocket: TrackedWebSocket,
+    WebSocket: WebSocketType,
     chrome: {
       action: {
         setBadgeBackgroundColor: async () => {},
@@ -262,7 +301,11 @@ async function startFakeExtension() {
   vm.createContext(sandbox);
   vm.runInContext(read("extension/bridge.js"), sandbox, { filename: "extension/bridge.js" });
   Object.assign(sandbox, stubEngines());
-  bridgeContext = sandbox;
+  return sandbox;
+}
+
+async function startFakeExtension() {
+  const sandbox = createFakeExtension();
   await sandbox.KorsanBridge.connect();
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (sandbox.KorsanBridge.status().connected) return;
@@ -270,6 +313,76 @@ async function startFakeExtension() {
   }
   throw new Error("merged extension bridge did not connect: " + JSON.stringify(sandbox.KorsanBridge.status()));
 }
+
+check("extension shares a connection in progress and drops replies after reconnect", async () => {
+  const opened = [];
+  class TestSocket extends EventTarget {
+    constructor() {
+      super();
+      this.readyState = 0;
+      this.sent = [];
+      opened.push(this);
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.dispatchEvent(new Event("open"));
+      });
+    }
+    send(payload) {
+      this.sent.push(JSON.parse(payload));
+    }
+    close() {
+      this.readyState = 3;
+      this.dispatchEvent(new Event("close"));
+    }
+  }
+
+  const sandbox = createFakeExtension(TestSocket);
+  sandbox.setInterval = () => 1;
+  sandbox.clearInterval = () => {};
+  let finishAsk;
+  sandbox.HarkEngine.ask = () => new Promise((resolve) => { finishAsk = resolve; });
+  const extension = sandbox.KorsanBridge;
+  await Promise.all([extension.connect(), extension.ensure()]);
+  assert.equal(opened.length, 1);
+
+  const [first] = opened;
+  first.dispatchEvent(Object.assign(new Event("message"), {
+    data: JSON.stringify({ t: "rpc", id: 1, provider: "hark", op: "ask", args: {} }),
+  }));
+  first.close();
+  await extension.connect();
+  finishAsk({ text: "finished on the old connection" });
+  await delay(0);
+  assert.deepEqual(opened[1].sent.map((message) => message.t), ["hello"]);
+});
+
+check("bridge rejects a forwarded request when the extension disconnects", async () => {
+  const bridge = new Bridge({ port: 0 });
+  let follower;
+  let socket;
+  try {
+    await bridge.start();
+    const { port } = bridge.server.address();
+    follower = new Bridge({ port });
+    assert.equal(await follower.start(), "follower");
+    socket = new WebSocket("ws://127.0.0.1:" + port + "/extension");
+    await once(socket, "open");
+    const disconnect = once(socket, "message").then(() => socket.close());
+    const request = follower.rpc("googleai", "ask", { prompt: "wait for the response" }, 0);
+    await Promise.all([
+      disconnect,
+      assert.rejects(Promise.race([
+        request,
+        delay(1000, null, { ref: false }).then(() => { throw new Error("request survived disconnect"); }),
+      ]), { code: "extension" }),
+    ]);
+    assert.equal((await bridge.describe()).pending, 0);
+  } finally {
+    socket?.close();
+    await follower?.stop();
+    await bridge.stop();
+  }
+});
 
 check("MCP handshake announces korsan-mcp", async () => {
   const init = await rpc("initialize", { protocolVersion: "2025-06-18" });
@@ -376,11 +489,32 @@ check("korsan_web returns a Google AI answer, sources and images", async () => {
   assert.match(result.structuredContent.thread_id, /^kor-/);
 });
 
-check("korsan_reply routes a Google AI thread back to Google AI", async () => {
+check("korsan_prompt prevents Google AI threads from being sent to Claude", async () => {
+  const web = await tool("korsan_web", { prompt: "start a web thread", timeout_ms: 30000 });
+  const claudeCalls = seen.filter((entry) => entry === "claude.ask").length;
+  const result = await tool("korsan_prompt", {
+    task: "continue the web thread",
+    thread_id: web.structuredContent.thread_id,
+    contract: "none",
+  });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.code, "protocol");
+  assert.match(result.structuredContent.error, /korsan_reply/);
+  assert.equal(seen.filter((entry) => entry === "claude.ask").length, claudeCalls);
+});
+
+check("korsan_reply routes Google AI threads and attachments back to Google AI", async () => {
   const web = await tool("korsan_web", { prompt: "more detail", timeout_ms: 30000 });
-  const result = await tool("korsan_reply", { thread_id: web.structuredContent.thread_id, message: "and sources?", timeout_ms: 30000 });
+  const result = await tool("korsan_reply", {
+    thread_id: web.structuredContent.thread_id,
+    message: "and sources?",
+    cwd: path.join(root, "extension"),
+    attachments: [path.join("icons", "icon16.png")],
+    timeout_ms: 30000,
+  });
   assert.match(result.content[0].text, /WEB ANSWER/);
-  assert.ok(seen.filter((entry) => entry === "googleai.ask").length >= 2);
+  assert.equal(result.structuredContent.thread_id, web.structuredContent.thread_id);
+  assert.deepEqual(result.structuredContent.attachments, ["icon16.png"]);
 });
 
 check("korsan_agent delegates to Hark and returns the conversation id", async () => {
@@ -444,6 +578,22 @@ check("korsan_unblock and korsan_stop reach the right provider", async () => {
   for (const provider of ["claude", "qwen", "hark", "googleai"]) {
     assert.equal(stop.structuredContent.stop[provider].ok, true);
   }
+});
+
+check("korsan_image accepts a remote image at the 20 MB limit", async () => {
+  const result = await tool("korsan_image", { url: "https://example.com/large.png" });
+  assert.equal(result.content[0].type, "image");
+  const bytes = Buffer.from(result.content[0].data, "base64");
+  assert.equal(bytes.length, LIMITS.maxAttachmentBytes);
+  assert.equal(bytes[0], 42);
+  assert.equal(bytes.at(-1), 42);
+});
+
+check("korsan_image enforces the remote limit against the received bytes", async () => {
+  const result = await tool("korsan_image", { url: "https://example.com/oversized.png" });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.code, "attachments");
+  assert.match(result.structuredContent.error, /exceeds 20 MB/);
 });
 
 // ---------------------------------------------------------------------------

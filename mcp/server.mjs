@@ -350,8 +350,10 @@ async function runPrompt(args) {
   // wins, and then the old chat id is dropped because it belongs elsewhere.
   let order;
   if (provider === "auto") {
-    const first = thread && (thread.provider === "claude" || thread.provider === "qwen") ? thread.provider : "auto";
-    order = promptOrder(first, fallbackEnabled);
+    if (thread && thread.provider !== "claude" && thread.provider !== "qwen") {
+      throw new ToolError("Thread " + thread.id + " belongs to " + thread.provider + ". Use korsan_reply to continue it.");
+    }
+    order = promptOrder(thread?.provider || "auto", fallbackEnabled);
   } else {
     order = promptOrder(provider, fallbackEnabled);
     if (thread && thread.provider !== provider) thread = null;
@@ -383,7 +385,13 @@ async function runReply(args) {
   const thread = await getThread(threadId);
   if (!thread) throw new ToolError("Unknown thread_id " + threadId + ".", "protocol");
   if (thread.provider === "googleai") {
-    return runWeb({ prompt: message, thread_id: threadId, timeout_ms: args.timeout_ms });
+    return runWeb({
+      prompt: message,
+      thread_id: threadId,
+      attachments: args.attachments,
+      cwd: args.cwd,
+      timeout_ms: args.timeout_ms,
+    });
   }
   const contract = pick(args.contract, CONTRACT_NAMES, "none");
   const timeoutMs = clampTimeout(args.timeout_ms, DEFAULTS.thinkTimeoutMs);
@@ -592,6 +600,14 @@ async function runImage(args) {
   let totalBytes = 0;
   let bridgeChecked = false;
 
+  function addImage(image) {
+    totalBytes += image.size;
+    if (totalBytes > LIMITS.maxAttachmentTotalBytes) {
+      throw new ToolError("Image payload exceeds " + Math.round(LIMITS.maxAttachmentTotalBytes / (1024 * 1024)) + " MB total.", "attachments");
+    }
+    images.push(image);
+  }
+
   for (const input of inputs) {
     if (input.kind === "local") {
       const item = localByPath.get(input.path);
@@ -603,8 +619,7 @@ async function runImage(args) {
       if (!/^image\//i.test(item.mime)) {
         throw new ToolError("Not an image file: " + input.path + " (" + item.mime + ")", "attachments");
       }
-      totalBytes += item.size;
-      images.push({ path: item.path, url: null, mimeType: item.mime, size: item.size, base64: item.base64 });
+      addImage({ path: item.path, url: null, mimeType: item.mime, size: item.size, base64: item.base64 });
       continue;
     }
 
@@ -615,20 +630,18 @@ async function runImage(args) {
       bridgeChecked = true;
     }
     const result = await bridge.rpc("googleai", "fetchImage", { url: input.url }, 30000);
-    if (!result || result.ok === false || !result.base64) {
+    if (!result || result.ok === false || typeof result.base64 !== "string" || !result.base64) {
       throw new ToolError((result && result.error) || "Could not fetch the image: " + input.url, "upstream");
     }
     const mimeType = result.mimeType || "application/octet-stream";
     if (!/^image\//i.test(mimeType)) {
       throw new ToolError("Not an image: " + input.url + " (" + mimeType + ")", "upstream");
     }
-    const size = result.size || 0;
-    totalBytes += size;
-    images.push({ path: null, url: result.url || input.url, mimeType, size, base64: result.base64 });
-  }
-
-  if (totalBytes > LIMITS.maxAttachmentTotalBytes) {
-    throw new ToolError("Image payload exceeds " + Math.round(LIMITS.maxAttachmentTotalBytes / (1024 * 1024)) + " MB total.", "attachments");
+    const size = Buffer.byteLength(result.base64, "base64");
+    if (size > LIMITS.maxAttachmentBytes) {
+      throw new ToolError("Image exceeds " + Math.round(LIMITS.maxAttachmentBytes / (1024 * 1024)) + " MB.", "attachments");
+    }
+    addImage({ path: null, url: result.url || input.url, mimeType, size, base64: result.base64 });
   }
 
   const summary = images.map(({ base64, ...rest }) => rest);

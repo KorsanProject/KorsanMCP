@@ -98,7 +98,7 @@ Windows'ta kurulum başlatıcısıyla:
 | Araç | Ne yapar |
 |---|---|
 | `korsan_prompt` | Ana araç. Claude (Qwen fallback): plan/review/kod |
-| `korsan_reply` | Aynı thread'de devam; sağlayıcı thread'den |
+| `korsan_reply` | Claude, Qwen veya Google AI Mode konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
 | `korsan_web` | Google AI Mode: güncel bilgi, kaynaklar, görseller |
 | `korsan_agent` | Hark: VM/tarayıcılı agentic AI |
 | `korsan_image` | Görseli MCP `image` içeriği olarak verir (URL veya yerel) |

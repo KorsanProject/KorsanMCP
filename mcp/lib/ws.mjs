@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import { LIMITS } from "../../shared/protocol.mjs";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const MAX_MESSAGE = 8 * 1024 * 1024;
+// A fetchImage reply carries one image as base64 plus JSON metadata.
+const MAX_MESSAGE = Math.ceil(LIMITS.maxAttachmentBytes / 3) * 4 + 1024 * 1024;
 
 export function encodeFrame(opcode, payload) {
   const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
@@ -27,9 +29,12 @@ export class WsConnection {
   constructor(socket, label) {
     this.socket = socket;
     this.label = label || "ws";
-    this.buffer = Buffer.alloc(0);
+    this.chunks = [];
+    this.bufferedBytes = 0;
+    this.frameBytes = 2;
     this.fragments = [];
     this.fragmentOpcode = 0;
+    this.fragmentBytes = 0;
     this.open = true;
     this.onmessage = null;
     this.onclose = null;
@@ -59,41 +64,62 @@ export class WsConnection {
   }
 
   _onData(chunk) {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    while (this.buffer.length >= 2) {
-      const first = this.buffer[0];
-      const second = this.buffer[1];
+    if (!this.open) return;
+    this.chunks.push(chunk);
+    this.bufferedBytes += chunk.length;
+    if (this.bufferedBytes < this.frameBytes) return;
+
+    // Join the chunks once the frame is available, even for a large payload.
+    let buffer = this.chunks.length === 1 ? chunk : Buffer.concat(this.chunks, this.bufferedBytes);
+    this.chunks = [];
+    this.bufferedBytes = 0;
+    this.frameBytes = 2;
+
+    while (this.open && buffer.length >= 2) {
+      const first = buffer[0];
+      const second = buffer[1];
       const fin = (first & 0x80) !== 0;
       const opcode = first & 0x0f;
       const masked = (second & 0x80) !== 0;
       let length = second & 0x7f;
-      let offset = 2;
-      if (length === 126) {
-        if (this.buffer.length < 4) return;
-        length = this.buffer.readUInt16BE(2);
-        offset = 4;
-      } else if (length === 127) {
-        if (this.buffer.length < 10) return;
-        const big = this.buffer.readBigUInt64BE(2);
-        if (big > BigInt(Number.MAX_SAFE_INTEGER)) {
+      const offset = length === 127 ? 10 : length === 126 ? 4 : 2;
+      if (buffer.length < offset) {
+        this.frameBytes = offset;
+        break;
+      }
+      if (offset === 4) {
+        length = buffer.readUInt16BE(2);
+      } else if (offset === 10) {
+        const big = buffer.readBigUInt64BE(2);
+        if (big > BigInt(MAX_MESSAGE)) {
           this.close();
           return;
         }
         length = Number(big);
-        offset = 10;
+      }
+      if (opcode === 0x0 && this.fragmentBytes + length > MAX_MESSAGE) {
+        this.close();
+        return;
       }
       const maskLength = masked ? 4 : 0;
       const total = offset + maskLength + length;
-      if (this.buffer.length < total) return;
-      let payload = this.buffer.subarray(offset + maskLength, total);
+      if (buffer.length < total) {
+        this.frameBytes = total;
+        break;
+      }
+      let payload = buffer.subarray(offset + maskLength, total);
       if (masked) {
-        const mask = this.buffer.subarray(offset, offset + 4);
-        const out = Buffer.alloc(payload.length);
+        const mask = buffer.subarray(offset, offset + 4);
+        const out = Buffer.allocUnsafe(payload.length);
         for (let i = 0; i < payload.length; i++) out[i] = payload[i] ^ mask[i % 4];
         payload = out;
       }
-      this.buffer = this.buffer.subarray(total);
+      buffer = buffer.subarray(total);
       this._handleFrame(fin, opcode, payload);
+    }
+    if (this.open && buffer.length > 0) {
+      this.chunks.push(buffer);
+      this.bufferedBytes = buffer.length;
     }
   }
 
@@ -110,22 +136,20 @@ export class WsConnection {
     if (opcode === 0x1 || opcode === 0x2) {
       this.fragmentOpcode = opcode;
       this.fragments = [payload];
+      this.fragmentBytes = payload.length;
     } else if (opcode === 0x0) {
       if (!this.fragmentOpcode) return;
       this.fragments.push(payload);
+      this.fragmentBytes += payload.length;
     } else {
       return;
     }
-    const size = this.fragments.reduce((sum, part) => sum + part.length, 0);
-    if (size > MAX_MESSAGE) {
-      this.close();
-      return;
-    }
     if (!fin) return;
-    const body = Buffer.concat(this.fragments);
+    const body = this.fragments.length === 1 ? this.fragments[0] : Buffer.concat(this.fragments, this.fragmentBytes);
     const type = this.fragmentOpcode;
     this.fragments = [];
     this.fragmentOpcode = 0;
+    this.fragmentBytes = 0;
     if (type === 0x1 && this.onmessage) this.onmessage(body.toString("utf8"));
   }
 }

@@ -883,10 +883,12 @@ async function googleAiAsk({ prompt, threadId = null, conversationId = null, mst
 }
 
 function googleAiBase64(bytes) {
-  let binary = '';
-  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
-  for (let i = 0; i < data.length; i += 1) binary += String.fromCharCode(data[i]);
-  return btoa(binary);
+  const chunks = [];
+  const chunkSize = 32 * 1024;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)));
+  }
+  return btoa(chunks.join(''));
 }
 
 async function googleAiFetchBinary(url, { signal = null, credentials = 'include' } = {}) {
@@ -911,13 +913,17 @@ async function googleAiFetchImage({ url } = {}) {
   const value = String(url || '').trim();
   if (!value) return { ok: false, error: 'Image URL is empty' };
   try {
-    if (value.startsWith('data:image/')) {
+    if (/^data:image\//i.test(value)) {
       const comma = value.indexOf(',');
+      if (comma < 0) return { ok: false, error: 'Invalid image data URL.' };
       const header = value.slice(0, comma);
       const payload = value.slice(comma + 1);
       const mimeType = header.slice(5).split(';')[0] || 'image/png';
-      const bytes = header.includes(';base64') ? googleAiBase64ToBytes(payload) : new TextEncoder().encode(decodeURIComponent(payload));
-      return { ok: true, url: value, mimeType, size: bytes.length, base64: googleAiBase64(bytes) };
+      const bytes = /;base64$/i.test(header) ? googleAiBase64ToBytes(payload) : new TextEncoder().encode(decodeURIComponent(payload));
+      if (bytes.length > GOOGLEAI_MAX_ATTACHMENT_BYTES) {
+        return { ok: false, error: 'Image exceeds ' + GOOGLEAI_MAX_ATTACHMENT_BYTES / (1024 * 1024) + ' MB.', code: 'attachments' };
+      }
+      return { ok: true, mimeType, size: bytes.length, base64: googleAiBase64(bytes) };
     }
     const parsed = new URL(value);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { ok: false, error: 'Image URL must be http(s) or data:image' };
