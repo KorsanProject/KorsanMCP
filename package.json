@@ -1,6 +1,6 @@
 {
   "name": "korsan-mcp",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "description": "One MCP server + one Chrome extension: Claude as the prompter (Qwen fallback), Hark as the agentic VM/browser, Google AI Mode for current info and image work.",
   "author": "KorsanProject",
   "repository": {

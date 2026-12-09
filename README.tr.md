@@ -36,6 +36,14 @@ irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/insta
 
 Kurucu, başlatıcı ile Chrome eklentisinin yollarını gösterir. Kurulum sırasında istemci ayarını almak için Linux veya macOS'ta `--client cursor`, PowerShell'de `-Client cursor` kullanabilirsin.
 
+Windows'ta repo klasöründen Cursor ayarını eklemek ve Chrome eklenti kurulumunu açmak için şu komutu çalıştır.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
+```
+
+`-ConfigureClient`, `setup CLIENT --write` destekleyen profillerde KorsanMCP ayarını istemcinin yapılandırmasına ekler. `-OpenExtensionSetup`, Chrome'un eklenti sayfasını açıp kurulan eklenti klasörünün yolunu panoya kopyalar. Chrome'da **Geliştirici modu**'nu aç, **Paketlenmemiş öğe yükle**'ye tıkla ve klasör yolunu yapıştırıp seç. KorsanMCP aynı klasörden zaten yüklüyse eklenti kartındaki **Yeniden yükle**'ye tıkla. İstemcinin ayarı okuması için yeniden başlat.
+
 Depo kopyasından `npm install -g .` ile de kurabilirsin. Paketle gelen eklentinin yolu `korsan-mcp setup --help` çıktısında yer alır.
 
 ## MCP'yi ekle

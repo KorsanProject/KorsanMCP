@@ -43,6 +43,14 @@ sh scripts/install.sh
 
 The installer prints the launcher and Chrome extension paths. Pass `--client cursor` on Linux or macOS, or `-Client cursor` in PowerShell, to print a client configuration during installation.
 
+From a Windows checkout, configure Cursor and open Chrome's extension setup in one command.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
+```
+
+For profiles that support `setup CLIENT --write`, `-ConfigureClient` adds KorsanMCP to the client configuration. `-OpenExtensionSetup` opens `chrome://extensions/` and copies the installed extension folder path. In Chrome, enable Developer mode, click **Load unpacked**, and paste and select the folder. If KorsanMCP is already loaded from that folder, click **Reload** on its card. Restart the MCP client to pick up the configuration.
+
 From a checkout you can also install the launcher with `npm install -g .`. Run `korsan-mcp setup --help` to see the bundled extension path.
 
 ## Add KorsanMCP to an MCP client

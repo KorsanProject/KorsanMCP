@@ -5,7 +5,8 @@
 
 .DESCRIPTION
   Copies the MCP server and Chrome extension to a stable folder, creates a
-  korsan-mcp.cmd launcher, and prints the extension path and MCP client config.
+  korsan-mcp.cmd launcher, and can configure the MCP client and open Chrome's
+  extension setup page.
   If no source is given, uses the checkout this script lives in; otherwise
   downloads the KorsanProject/KorsanMCP archive (main). Override with
   KORSAN_REPO and KORSAN_REF.
@@ -17,6 +18,9 @@
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .\KorsanMCP.zip
 
 .EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
+
+.EXAMPLE
   irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1 | iex
 #>
 [CmdletBinding()]
@@ -24,7 +28,9 @@ param(
     [string]$Source = $env:KORSAN_SOURCE,
     [string]$InstallDir = $env:KORSAN_INSTALL_DIR,
     [string]$BinDir = $env:KORSAN_BIN_DIR,
-    [string]$Client
+    [string]$Client,
+    [switch]$ConfigureClient,
+    [switch]$OpenExtensionSetup
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +42,34 @@ $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromP
 $BinDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir)
 
 function Fail([string]$Message) { throw $Message }
+
+if ($ConfigureClient -and -not $Client) { Fail "-ConfigureClient requires -Client." }
+
+function Open-ChromeExtensionSetup([string]$ExtensionPath) {
+    try {
+        Set-Clipboard -Value $ExtensionPath -ErrorAction Stop
+        Write-Host "Extension folder copied to the clipboard."
+    } catch {
+        Write-Warning "Clipboard unavailable. Use the extension folder shown above."
+    }
+
+    $roots = @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})
+    $chrome = $roots | Where-Object { $_ } | ForEach-Object {
+        Join-Path $_ "Google\Chrome\Application\chrome.exe"
+    } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+
+    if ($chrome) {
+        try {
+            Start-Process -FilePath $chrome -ArgumentList "chrome://extensions/"
+        } catch {
+            Write-Warning "Could not open Chrome. Open chrome://extensions/ manually."
+        }
+    } else {
+        Write-Warning "Chrome was not found in its standard install locations. Open chrome://extensions/ manually."
+    }
+    Write-Host "Turn on Developer mode, click Load unpacked, paste the extension folder path and select the folder."
+    Write-Host "For an existing installation from this folder, click Reload on the KorsanMCP card."
+}
 
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) { Fail "Node.js 20+ is required: https://nodejs.org/" }
@@ -129,7 +163,7 @@ try {
     }
     $package = Get-Content -LiteralPath (Join-Path $stage "package.json") -Raw | ConvertFrom-Json
     if ($Client) {
-        if ($Client.StartsWith("-") -or $Client -eq "doctor") { Fail "Invalid client profile: $Client" }
+        if ($Client.StartsWith("-") -or $Client -in @("doctor", "instructions")) { Fail "Invalid client profile: $Client" }
         if (!(Test-Path -LiteralPath (Join-Path $stage "mcp\setup.mjs") -PathType Leaf)) {
             Fail "This source version has no client setup command."
         }
@@ -179,8 +213,16 @@ try {
     Write-Host "$AppName $($package.version) installed."
     Write-Host "  Extension: $extensionPath"
     Write-Host "  Launcher:  $launcher"
-    Write-Host "Load the extension via chrome://extensions, Developer mode, Load unpacked."
-    if ($Client) {
+    if ($OpenExtensionSetup) {
+        Open-ChromeExtensionSetup -ExtensionPath $extensionPath
+    } else {
+        Write-Host "Load the extension via chrome://extensions, Developer mode, Load unpacked."
+    }
+    if ($ConfigureClient) {
+        & node $serverPath setup $Client --write
+        if ($LASTEXITCODE -ne 0) { Fail "Could not write the $Client configuration. Run setup $Client to print it." }
+        Write-Host "Restart $Client after loading or reloading the extension."
+    } elseif ($Client) {
         & node $serverPath setup $Client
         if ($LASTEXITCODE -ne 0) { Fail "Could not print the $Client configuration." }
     } elseif (Test-Path -LiteralPath (Join-Path $app "mcp\setup.mjs") -PathType Leaf) {

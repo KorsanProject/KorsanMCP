@@ -7,8 +7,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-09
+
 ### Added
 
+- Configure supported MCP clients, open Chrome's extension page, and copy the extension folder path from the Windows installer.
 - Include the UTC response time in Google AI Mode results as `retrieved_at`.
 - Print reusable tool selection guidance with `setup instructions`.
 
