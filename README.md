@@ -113,6 +113,16 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 | `korsan_unblock` | Refresh an open tab after captcha/risk |
 | `korsan_stop` | Cancel a running request |
 
+### Focused web research
+
+`korsan_web` keeps links from the provider answer as numbered references and lists their titles and URLs below the answer. Set `include_html: false` for a compact result with the answer, citations, and images.
+
+```json
+{"prompt":"Compare the documented installation steps for Chrome and Firefox.","deep":true,"hl":"en","include_html":false}
+```
+
+Continue with `korsan_reply` and the returned `thread_id`. Google AI Mode follow-ups keep the language, research depth, and HTML settings. Pass an option explicitly to update it for that thread.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -254,6 +264,8 @@ Releases bölümündeki Chrome ZIP'ini çıkart veya kurucunun gösterdiği ekle
 | `korsan_models` | Kullanılabilir model kimlikleri |
 | `korsan_unblock` | Captcha/risk sonrası açık sekmeyi tazeler |
 | `korsan_stop` | Süren isteği iptal eder |
+
+Araştırma yanıtında kaynak numaraları, yanıtla birlikte dönen kaynak listesine işaret eder. `include_html: false` daha kısa çıktı verir. `korsan_reply` konuşmanın dilini ve araştırma ayarlarını korur.
 
 ### Yapılandırma
 

@@ -59,6 +59,7 @@ function createEngineSandbox() {
     crypto,
     fetch,
     URL,
+    URLSearchParams,
     FormData,
     File,
     AbortController,
@@ -156,6 +157,33 @@ check("WebSocket reassembles messages across reads and continuation frames", () 
   assert.deepEqual(messages, [prefix + "end", "another message"]);
 });
 
+check("Google AI preserves the answer after an inline source card", async () => {
+  const sandbox = createEngineSandbox();
+  const html = [
+    '<p>Use <a href="https://example.com/setup">the setup guide</a> first.</p>',
+    '<div data-type="hovc"><div><a href="https://example.com/setup">Setup preview</a></div></div>',
+    '<p>Check Windows<br>Check macOS</p>',
+    '<p>See <a href="/url?q=https%3A%2F%2Fexample.org%2Fchecks">verification steps</a>.</p>',
+    '<template><a href="https://example.net/template">Hidden option</a></template>',
+    '<a href="/search?q=setup">Search</a><a href="mailto:help@example.org">Email</a>',
+  ].join("");
+  sandbox.fetch = async (url) => {
+    const path = new URL(url).pathname;
+    assert.ok(path === "/search" || path === "/async/folif");
+    const body = path === "/search" ? '<div data-xsrf-folif-token="synthetic-token" data-ei="test"></div>' : html;
+    return { ok: true, url, status: 200, text: async () => body };
+  };
+  vm.runInContext(read("extension/engines/googleai.js"), sandbox);
+  const result = await sandbox.GoogleAiEngine.ask({ prompt: "What are the setup steps?", includeHtml: false });
+  assert.equal(result.ok, true, result.error);
+  assert.match(result.answer, /the setup guide \[1\]/);
+  assert.match(result.answer, /Check Windows\nCheck macOS/);
+  assert.match(result.answer, /verification steps \[2\]/);
+  assert.doesNotMatch(result.answer, /Setup preview|Hidden option/);
+  assert.equal(result.citations.map((citation) => citation.url).join(","), "https://example.com/setup,https://example.org/checks");
+  assert.equal(result.answerHtml, null);
+});
+
 check("Google AI encodes inline images without duplicating the data URL", async () => {
   const sandbox = { atob, btoa, TextEncoder };
   sandbox.self = sandbox;
@@ -238,6 +266,7 @@ async function waitForBridge() {
 // provider dispatch and the ok:false -> JSON-RPC error mapping.
 let claudeMode = "ok";
 let seen = [];
+let lastGoogleRequest;
 const sockets = [];
 
 class TrackedWebSocket extends WebSocket {
@@ -288,14 +317,15 @@ function stubEngines() {
     GoogleAiEngine: {
       ask: async (args) => {
         record("googleai", "ask");
+        lastGoogleRequest = args;
         if (!args.prompt) return { ok: false, error: "Prompt is empty" };
         return {
           ok: true,
           answer: "WEB ANSWER",
-          citations: [{ url: "https://example.com/src" }],
+          citations: [{ title: "Setup guide", url: "https://example.com/src" }],
           images: [{ url: "https://example.com/x.png", kind: "source-thumbnail" }],
-          threadId: "gthread-1",
-          mstk: "gmstk-1",
+          ...(args.prompt.startsWith("and sources?") ? {} : { threadId: "gthread-1", mstk: "gmstk-1" }),
+          answerHtml: "<p>WEB ANSWER</p>",
           elapsedMs: 7,
         };
       },
@@ -530,9 +560,11 @@ check("contract:code returns complete files", async () => {
 check("korsan_web returns a Google AI answer, sources and images", async () => {
   const result = await tool("korsan_web", { prompt: "what changed today", timeout_ms: 30000 });
   assert.match(result.content[0].text, /WEB ANSWER/);
+  assert.match(result.content[0].text, /Setup guide.*https:\/\/example\.com\/src/);
   assert.equal(result.structuredContent.sources[0].url, "https://example.com/src");
   assert.equal(result.structuredContent.images[0].url, "https://example.com/x.png");
   assert.match(result.structuredContent.thread_id, /^kor-/);
+  assert.equal(result.structuredContent.answer_html, "<p>WEB ANSWER</p>");
 });
 
 check("korsan_prompt prevents Google AI threads from being sent to Claude", async () => {
@@ -550,7 +582,8 @@ check("korsan_prompt prevents Google AI threads from being sent to Claude", asyn
 });
 
 check("korsan_reply routes Google AI threads and attachments back to Google AI", async () => {
-  const web = await tool("korsan_web", { prompt: "more detail", timeout_ms: 30000 });
+  const web = await tool("korsan_web", { prompt: "more detail", deep: true, hl: "tr", include_html: false, timeout_ms: 30000 });
+  assert.equal(web.structuredContent.answer_html, null);
   const result = await tool("korsan_reply", {
     thread_id: web.structuredContent.thread_id,
     message: "and sources?",
@@ -560,7 +593,27 @@ check("korsan_reply routes Google AI threads and attachments back to Google AI",
   });
   assert.match(result.content[0].text, /WEB ANSWER/);
   assert.equal(result.structuredContent.thread_id, web.structuredContent.thread_id);
+  assert.equal(result.structuredContent.google_thread_id, "gthread-1");
   assert.deepEqual(result.structuredContent.attachments, ["icon16.png"]);
+  assert.equal(lastGoogleRequest.threadId, "gthread-1");
+  assert.equal(lastGoogleRequest.research, true);
+  assert.equal(lastGoogleRequest.hl, "tr");
+  assert.equal(lastGoogleRequest.includeHtml, false);
+  assert.match(lastGoogleRequest.prompt, /evidence|source URL/i);
+
+  const override = await tool("korsan_web", {
+    thread_id: result.structuredContent.thread_id,
+    prompt: "show the earlier reference",
+    deep: false,
+    hl: "en",
+    include_html: true,
+  });
+  assert.equal(override.structuredContent.answer_html, "<p>WEB ANSWER</p>");
+  assert.equal(lastGoogleRequest.research, false);
+  assert.equal(lastGoogleRequest.hl, "en");
+  assert.equal(lastGoogleRequest.includeHtml, true);
+  assert.equal(lastGoogleRequest.threadId, "gthread-1");
+  assert.equal(lastGoogleRequest.mstk, "gmstk-1");
 });
 
 check("korsan_agent delegates to Hark and returns the conversation id", async () => {

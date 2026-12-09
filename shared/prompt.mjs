@@ -61,11 +61,11 @@ export function webTask(question, { fresh = true, deep = false } = {}) {
     "",
     "Answer requirements:",
     fresh ? "- Use current web information; prefer the newest sources." : null,
-    "- Put the direct answer first, then the evidence with source URLs.",
+    "- Start with the direct answer. Put the supporting source URL next to each material factual claim.",
     "- If the question is about an attached image, identify what it shows and, when asked, where it comes from.",
-    "- If something cannot be verified, say so instead of guessing.",
+    "- Distinguish what the sources directly say, what you infer, and what you could not verify.",
   ].filter(Boolean);
-  if (deep) parts.push("- Research thoroughly: cover alternatives, counter-arguments, and failure modes.");
+  if (deep) parts.push("- Address each requested point. Explain conflicting evidence and identify the points that remain unresolved.");
   return parts.join("\n");
 }
 

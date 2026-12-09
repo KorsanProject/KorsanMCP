@@ -404,6 +404,9 @@ async function runReply(args) {
       thread_id: threadId,
       attachments: args.attachments,
       cwd: args.cwd,
+      deep: args.deep,
+      hl: args.hl,
+      include_html: args.include_html,
       timeout_ms: args.timeout_ms,
     });
   }
@@ -448,19 +451,21 @@ async function runWeb(args) {
     const detail = pack.skipped.map((item) => item.path + " (" + item.reason + ")").join("; ");
     throw new ToolError("None of the " + requested.length + " image/attachment(s) could be read: " + detail, "attachments");
   }
-  const deep = args.deep === true || args.research === true;
-  const text = thread
-    ? prompt
-    : webTask(prompt, { deep });
+  const deep = args.deep === undefined && args.research === undefined
+    ? thread?.webSettings?.deep === true
+    : args.deep === true || args.research === true;
+  const hl = String(args.hl ?? "").trim() || thread?.webSettings?.hl || null;
+  const includeHtml = (args.include_html ?? thread?.webSettings?.includeHtml) !== false;
   const payload = {
-    prompt: text,
+    prompt: webTask(prompt, { fresh: !thread, deep }),
     threadId: thread ? thread.chatId : null,
     conversationId: thread ? thread.chatId : null,
     mstk: thread ? thread.parentId : null,
-    hl: args.hl ? String(args.hl) : null,
+    hl,
     attachments: shapeAttachments(pack.included, "googleai"),
     research: deep,
     deepSearch: deep,
+    includeHtml,
     timeoutMs: requestedTimeout,
   };
   let result;
@@ -478,13 +483,16 @@ async function runWeb(args) {
   const citations = result.citations || result.sources || [];
   const imagesOut = result.images || [];
   const threadId = thread ? thread.id : newThreadId();
+  const chatId = result.threadId || result.conversationId || thread?.chatId || null;
+  const answerHtml = includeHtml ? result.answerHtml || result.raw || null : null;
   const record = {
     id: threadId,
     provider: "googleai",
-    chatId: result.threadId || result.conversationId || null,
-    parentId: result.mstk || null,
+    chatId,
+    parentId: result.mstk || (thread && chatId === thread.chatId ? thread.parentId : null),
     model: MODELS.googleai,
     mode: "web",
+    webSettings: { deep, hl: result.hl || hl, includeHtml },
     turns: (thread ? thread.turns : 0) + 1,
     lastContract: "none",
     createdAt: thread ? thread.createdAt : Date.now(),
@@ -492,7 +500,11 @@ async function runWeb(args) {
   };
   await putThread(record);
   const sourcesBlock = citations.length
-    ? "\n\nSources:\n" + citations.map((item, index) => (index + 1) + ". " + (item.url || item.href || item)).join("\n")
+    ? "\n\nSources:\n" + citations.map((item, index) => {
+      const url = item.url || item.href || item;
+      const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
+      return (index + 1) + ". " + (title && title !== url ? title + " — " : "") + url;
+    }).join("\n")
     : "";
   const meta = {
     provider: "googleai",
@@ -503,8 +515,11 @@ async function runWeb(args) {
     parsed: null,
     url: result.url,
   };
+  const text = answer || (answerHtml
+    ? "(No answer text was extracted. Provider HTML is available in structuredContent.)"
+    : "(No answer text was extracted from the provider response.)");
   return {
-    content: [{ type: "text", text: (answer || "(no extracted answer; raw HTML available in structuredContent)") + sourcesBlock + "\n\n" + footer(meta) }],
+    content: [{ type: "text", text: text + sourcesBlock + "\n\n" + footer(meta) }],
     structuredContent: {
       answer,
       provider: "googleai",
@@ -513,9 +528,9 @@ async function runWeb(args) {
       sources: citations,
       images: imagesOut,
       generated_images: result.generatedImages || [],
-      answer_html: result.answerHtml || result.raw || null,
+      answer_html: answerHtml,
       thread_id: threadId,
-      google_thread_id: result.threadId || null,
+      google_thread_id: chatId,
       elapsed_ms: result.elapsedMs || 0,
       url: result.url || null,
       attachments: pack.included.map((item) => item.name),
@@ -800,6 +815,9 @@ const TOOLS = [
         run_js: { type: "boolean", default: false, description: "Enable Claude's sandbox tools for this turn." },
         fallback: { type: "boolean", default: true, description: "Allow the automatic Qwen fallback when Claude is unavailable." },
         web_search: { type: "boolean", default: true, description: "Allow a web search for this follow-up." },
+        deep: { type: "boolean", description: "Google AI Mode only. Set the research depth for this thread." },
+        hl: { type: "string", description: "Google AI Mode only. Set the thread language, such as tr or en." },
+        include_html: { type: "boolean", description: "Google AI Mode only. Set false for a compact answer with sources and images." },
         timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs },
       },
       required: ["thread_id", "message"],
@@ -812,7 +830,7 @@ const TOOLS = [
       "Ask Google AI Mode (udm=50) through the signed-in Chrome Google session and get current web information with citations.",
       "Use it for facts that change: versions, releases, prices, docs, news, comparisons. Use `deep:true` for thorough research.",
       "For image work pass local image paths in `images`/`attachments`: ask what the image shows, or where it comes from. The returned `images` URLs can be opened with korsan_image.",
-      "Returns answer text, citations/sources, image URLs, the Google thread id, and raw answer HTML.",
+      "Returns answer text, numbered provider sources, image URLs, and the Google thread id. Use include_html:false for ordinary research to omit raw answer HTML.",
     ].join(" "),
     inputSchema: {
       type: "object",
@@ -821,8 +839,9 @@ const TOOLS = [
         images: { type: "array", items: { type: "string" }, description: "Absolute local image paths to analyze or reverse-search." },
         attachments: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach (images are the supported case). Max 5, 20 MB each." },
         cwd: { type: "string", description: "Base directory for relative paths." },
-        deep: { type: "boolean", default: false, description: "Request deeper research (research/deep-search signal to Google AI Mode)." },
-        hl: { type: "string", description: "Two-letter UI language, e.g. tr or en. Defaults to the browser language." },
+        deep: { type: "boolean", description: "Request more detailed research in the prompt. Follow-ups inherit the thread setting." },
+        hl: { type: "string", description: "UI language such as tr or en. Follow-ups inherit the thread language." },
+        include_html: { type: "boolean", description: "Include raw provider HTML. Set false for a compact result. Follow-ups inherit the thread setting." },
         thread_id: { type: "string", description: "Continue a Google AI thread returned by a previous korsan_web call." },
         timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs, description: "Optional cap; by default it waits for the answer." },
       },
