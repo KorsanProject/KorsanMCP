@@ -12,6 +12,9 @@ INSTALL_ROOT="${KORSAN_INSTALL_DIR:-$HOME/.korsan-mcp}"
 BIN_DIR="${KORSAN_BIN_DIR:-$HOME/.local/bin}"
 SOURCE="${KORSAN_SOURCE:-}"
 CLIENT=""
+QUICK=0
+BROWSER=""
+BROWSER_PATH=""
 CONFIGURE_CLIENT=0
 OPEN_EXTENSION_SETUP=0
 DEFAULT_REPO="${KORSAN_REPO:-KorsanProject/KorsanMCP}"
@@ -25,6 +28,7 @@ usage() {
 KorsanMCP installer
 
 Usage:
+  sh scripts/install.sh [--source PATH|URL] [--client NAME] [--quick] [--browser NAME] [--browser-path FILE]
   sh scripts/install.sh [--source PATH|URL] [--client NAME] [--configure-client] [--open-extension-setup]
 
 Options:
@@ -32,9 +36,12 @@ Options:
                       Defaults to the checkout this script lives in, then the
                       GitHub archive of KORSAN_REPO/KORSAN_REF.
   --client NAME       Print the configuration for this MCP client after installation.
+  --quick             Configure the selected client and open extension setup when needed.
+  --browser NAME      Browser profile or family (default: auto).
+  --browser-path FILE Absolute application path for a nonstandard install.
   --configure-client  Write the selected MCP client configuration.
   --open-extension-setup
-                      Open the Chrome extension page and show the folder to load.
+                      Open the browser's extension page and show the path to load.
   -h, --help          Show this help.
 
 Environment:
@@ -66,6 +73,20 @@ while [ "$#" -gt 0 ]; do
       CONFIGURE_CLIENT=1
       shift
       ;;
+    --quick)
+      QUICK=1
+      shift
+      ;;
+    --browser)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || err "--browser needs a name"
+      BROWSER="$2"
+      shift 2
+      ;;
+    --browser-path)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || err "--browser-path needs an application path"
+      BROWSER_PATH="$2"
+      shift 2
+      ;;
     --open-extension-setup)
       OPEN_EXTENSION_SETUP=1
       shift
@@ -80,9 +101,18 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$QUICK" -eq 1 ] && [ -z "$CLIENT" ]; then
+  err "--quick requires --client"
+fi
 if [ "$CONFIGURE_CLIENT" -eq 1 ] && [ -z "$CLIENT" ]; then
   err "--configure-client requires --client"
 fi
+if [ -n "$BROWSER_PATH" ] && [ -z "$BROWSER" ]; then
+  err "--browser-path requires --browser"
+fi
+set --
+if [ -n "$BROWSER" ]; then set -- --browser "$BROWSER"; fi
+if [ -n "$BROWSER_PATH" ]; then set -- "$@" --browser-path "$BROWSER_PATH"; fi
 
 command -v node >/dev/null 2>&1 || err "Node.js 20+ is required: https://nodejs.org/"
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || err "could not run node"
@@ -169,9 +199,13 @@ for item in mcp shared extension bin package.json README.md README.tr.md INSTALL
   fi
 done
 [ -f "$STAGE/mcp/server.mjs" ] && [ -f "$STAGE/extension/manifest.json" ] || err "the staged source is missing the server or browser extension"
+if [ -f "$STAGE/mcp/lib/browser-setup.mjs" ]; then
+  node "$STAGE/mcp/server.mjs" setup extension --browser firefox --json >/dev/null ||
+    err "could not prepare the Firefox-based extension"
+fi
 VERSION="$(node -p 'require(process.argv[1]).version' "$STAGE/package.json")" || err "invalid package metadata"
 if [ -n "$CLIENT" ]; then
-  case "$CLIENT" in -*|doctor|extension|instructions) err "invalid client profile: $CLIENT" ;; esac
+  case "$CLIENT" in -*|doctor|extension|instructions|quick) err "invalid client profile: $CLIENT" ;; esac
   [ -f "$STAGE/mcp/setup.mjs" ] || err "this source version has no client setup command"
   node "$STAGE/mcp/server.mjs" setup "$CLIENT" >/dev/null || err "invalid client profile: $CLIENT"
 fi
@@ -201,13 +235,16 @@ printf '%s\n' '#!/usr/bin/env sh' "exec node '$quoted_server' \"\$@\"" > "$LAUNC
 chmod +x "$LAUNCHER"
 
 say "$APP_NAME $VERSION installed."
-say "  Extension: $EXT_DIR"
 say "  Launcher:  $LAUNCHER"
+if [ "$QUICK" -eq 1 ]; then
+  node "$SERVER" setup quick "$CLIENT" "$@"
+  exit 0
+fi
 if [ "$OPEN_EXTENSION_SETUP" -eq 1 ]; then
-  node "$SERVER" setup extension --open ||
-    say "Open chrome://extensions/ and load the extension folder shown above." >&2
+  node "$SERVER" setup extension --open "$@" || :
 else
-  say "Load the extension via chrome://extensions, Developer mode, Load unpacked."
+  say "  Chromium extension: $EXT_DIR"
+  say "Use the launcher with setup extension --open to prepare your browser."
 fi
 if [ "$CONFIGURE_CLIENT" -eq 1 ]; then
   node "$SERVER" setup "$CLIENT" --write

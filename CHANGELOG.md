@@ -9,11 +9,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Added
 
+- Run installation, client configuration, and extension setup with one quick command. Detect the default browser or select a Chromium or Firefox derivative by name or application path.
+- Show the running bridge version and connected extension version and family in `setup doctor --json`.
 - Add commands for agents to find the installed extension, open Chrome's extension page, and read the bridge status as JSON.
 - Let the Linux and macOS installer configure a selected MCP client and open browser extension setup.
 
 ### Changed
 
+- Update the existing Korsan entry in OpenCode configurations that contain both legacy and native MCP entries.
+- Explain the four providers in the two short READMEs.
 - Start each README with a copyable prompt for a local AI agent and move detailed instructions into separate guides.
 
 ## [2.2.0] - 2026-12-09

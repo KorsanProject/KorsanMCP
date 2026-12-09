@@ -30,17 +30,17 @@ irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/insta
 
 Kurucu, başlatıcı ile Chrome eklentisinin yollarını gösterir. Kurulum sırasında istemci ayarını almak için Linux veya macOS'ta `--client cursor`, PowerShell'de `-Client cursor` kullanabilirsin.
 
-Cursor ayarını eklemek ve eklenti sayfasını açmak için repo klasöründe işletim sistemine uygun komutu çalıştır.
+Cursor ayarını eklemek ve varsayılan tarayıcıya uygun eklentiyi hazırlamak için repo klasöründe işletim sistemine uygun komutu çalıştır.
 
 ```sh
-sh scripts/install.sh --client cursor --configure-client --open-extension-setup
+sh scripts/install.sh --client cursor --quick
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -Quick
 ```
 
-Kurucu seçilen istemcinin ayarını yazar. Chrome'da **Paketlenmemiş öğe yükle** ile kurulan eklenti klasörünü seç. Windows'ta klasör yolu panoya da kopyalanır. Aynı klasörden kurduğun eklenti varsa **Yeniden yükle**'ye tıkla. İstemcinin ayarı okuması için yeniden başlat.
+Windows'ta `-Browser AD`, macOS ve Linux'ta `--browser AD` ile başka bir tarayıcı seçebilirsin. Kurucu istemci ayarını yazar ve tarayıcıda seçilecek yolu gösterir.
 
 Depo kopyasından `npm install -g .` ile de kurabilirsin. Paketle gelen eklentinin yolu `korsan-mcp setup --help` çıktısında yer alır.
 
@@ -67,28 +67,29 @@ korsan-mcp setup cursor --write
 | Grok Build Terminal UI | `grok` | `config.toml` içindeki `[mcp_servers.korsan]` |
 | Gemini CLI | `gemini` | Kullanıcı `~/.gemini/settings.json` dosyası |
 | Kiro IDE ve CLI | `kiro` | Kullanıcı `~/.kiro/settings/mcp.json` dosyası |
-| OpenCode | `opencode` veya `opencode-v1` | Sürümüne uygun OpenCode ayar dosyası |
+| OpenCode | `opencode` | Mevcut V1 ve V2 kayıtlarının bulunduğu kullanıcı ayarı |
 | Windsurf / Devin Desktop | `windsurf` | Uygulamadaki MCP ayar dosyası |
 | LM Studio | `lm-studio` | Program → Install → Edit mcp.json |
 | Cline | `cline` | Cline'ın MCP sunucu ayarları |
 | Roo Code | `roo` | Projedeki `.roo/mcp.json` |
 | Diğer yerel MCP istemcileri | `generic` | Çıktıdaki çalıştırılabilir dosya ve argümanları bir stdio sunucusu olarak ekle |
 
-Copilot ve VS Code’un editör yönetimli MCP ayarları farklı dosya biçimleri kullanır. OpenCode V2 sunucu kayıtlarını `mcp.servers` altında toplar. [Copilot ve VS Code yapılandırması](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode geçiş rehberi](https://opencode.ai/docs/migrate-v1/#mcp-servers)
+Copilot ve VS Code’un editör yönetimli MCP ayarları farklı dosya biçimleri kullanır. `setup opencode --write`, Korsan kaydını zaten bulunduğu yerde günceller. Yeni dosyada özellikle V1 biçimini istiyorsan `opencode-v1` kullan. [Copilot ve VS Code yapılandırması](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode geçiş rehberi](https://opencode.ai/docs/migrate-v1/#mcp-servers)
 
 ChatGPT web, özel MCP sunucularına HTTP veya SSE üzerinden bağlanır. KorsanMCP’nin kurulum profilleri yerel stdio kullanır. [ChatGPT özel MCP sunucusu belgeleri](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
 ## Eklentiyi yükle
 
-Chrome ZIP'ini [GitHub Releases](https://github.com/KorsanProject/KorsanMCP/releases) sayfasından indirip çıkartabilir veya kurucunun gösterdiği eklenti klasörünü kullanabilirsin. MCP sunucusunu tarayıcıyla aynı bilgisayarda çalıştır.
+Kurucunun gösterdiği yolu kullan veya `korsan-mcp setup extension --open` komutunu çalıştır. `--browser AD` ile tarayıcı seçebilirsin. Tüm hazır profilleri `korsan-mcp setup extension --list` gösterir.
 
-1. `chrome://extensions` → Developer mode.
-2. Load unpacked → `manifest.json` içeren klasör.
-3. Dosya değişince Reload.
+| Aile | Örnekler | Tarayıcıda seçilecek öğe |
+|---|---|---|
+| Chromium tabanlı | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite | **Geliştirici modu → Paketlenmemiş öğe yükle** ile gösterilen klasör |
+| Firefox tabanlı | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon | **Load Temporary Add-on** ile gösterilen `manifest.json` |
 
-Firefox ZIP'i için `about:debugging` → This Firefox → Load Temporary Add-on adımlarını izle ve çıkartılan `manifest.json` dosyasını seç.
+Listede olmayan uyumlu tarayıcılar için `--browser chromium` veya `--browser firefox` ile aileyi ve `--browser-path` ile uygulamanın tam yolunu ver. Kullanılan masaüstü sürümünün WebExtensions desteği gerekir. [Masaüstü tarayıcı aileleri](https://wiki.archlinux.org/title/Web_browsers)
 
-Firefox desteği deneysel. Releases sayfasındaki Firefox ZIP'ini çıkar. Firefox'ta `about:debugging` → **This Firefox** → **Load Temporary Add-on** üzerinden çıkarılan `manifest.json` dosyasını seç. Firefox'u yeniden başlattığında bu adımı tekrarla. [Mozilla'nın eklenti rehberi](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Your_first_WebExtension#installing)
+Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekrar yükle. Releases sayfasındaki `chrome` ve `firefox` ZIP'leri ilgili ailelerin paketlerini içerir. [Mozilla eklenti rehberi](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/) · [Eklentileri indir](https://github.com/KorsanProject/KorsanMCP/releases)
 
 ## Doğrula
 

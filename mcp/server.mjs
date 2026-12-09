@@ -994,7 +994,7 @@ function replyError(id, code, message) {
 }
 
 const INSTRUCTIONS = [
-  "KorsanMCP is one server with four providers, all through the user's signed-in Chrome session: no API keys, no cookie export, no tabs.",
+  "KorsanMCP connects four providers through the user's signed-in browser sessions without separate API keys.",
   ...WEB_TOOL_ROUTING,
   "Use korsan_prompt for an independent plan, review, or debugging advice from Claude Sonnet 5.5. Qwen4-Max is the automatic fallback when Claude is unavailable, and the footer says which provider answered.",
   "Send file paths in `files` for inline context and in `attachments` for a real upload. To get working code back, pass the source file in `attachments` and contract:'code'.",

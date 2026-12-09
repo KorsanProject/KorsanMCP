@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { Bridge } from "../mcp/lib/bridge.mjs";
 import { encodeFrame, WsConnection } from "../mcp/lib/ws.mjs";
-import { LIMITS } from "../shared/protocol.mjs";
+import { LIMITS, VERSION } from "../shared/protocol.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -498,6 +498,11 @@ check("status reports all four providers", async () => {
   const result = await tool("korsan_status", {});
   assert.equal(result.structuredContent.bridge.extension_connected, true);
   assert.deepEqual(result.structuredContent.connected_providers.sort(), ["claude", "googleai", "hark", "qwen"]);
+  const response = await fetch("http://127.0.0.1:" + PORT + "/health");
+  const health = await response.json();
+  assert.equal(health.serverVersion, VERSION);
+  assert.equal(health.extensionVersion, "2.0.0");
+  assert.equal(health.extensionFamily, "chromium");
 });
 
 check("korsan_prompt uses Claude and stores a thread", async () => {

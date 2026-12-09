@@ -2,17 +2,22 @@
 
 [English](README.md)
 
-Yapay zekân tarayıcın üzerinden güncel bilgi bulsun ve görselleri okusun. Google AI Mode, Claude, Qwen ve Hark ile çalışır.
+KorsanMCP, yapay zekâ istemcini tarayıcıda oturum açtığın hizmetlere bağlayan yerel bir MCP sunucusu ve tarayıcı eklentisidir. Ayrı API anahtarları gerekmez.
+
+- **Google AI Mode** güncel bilgiyi kaynaklarıyla bulur ve görselleri metin olarak açıklar.
+- **Claude** planlama, kod yazma ve kod incelemede yardımcı olur.
+- **Qwen** doğrudan yanıt verir veya Claude kullanılamadığında devreye girer.
+- **Hark** ayrı tarayıcı veya sanal makine gerektiren işleri yapar.
 
 ## Kur
 
 Bu isteği bilgisayarında komut çalıştırabilen bir AI kodlama ajanına yapıştır.
 
 ```text
-KorsanMCP'yi tarayıcı eklentisiyle birlikte bilgisayarıma kur. https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md dosyasındaki adımları uygula ve çalıştığını doğrula.
+https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md adresindeki hızlı kurulumu istemcim ve tarayıcım için çalıştır, ardından bağlantıyı doğrula.
 ```
 
-Masaüstüne erişebilen ajan eklentiyi de yükleyebilir. Tıklaman veya giriş yapman gerekirse ne yapacağını söyler.
+Kurucu, Chromium veya Firefox tabanlı tarayıcına uygun eklentiyi hazırlar. Masaüstüne erişebilen ajan eklentiyi senin için yükleyebilir.
 
 ## Dene
 

@@ -4,8 +4,8 @@
   Installs KorsanMCP for Windows.
 
 .DESCRIPTION
-  Copies the MCP server and Chrome extension to a stable folder, creates a
-  korsan-mcp.cmd launcher, and can configure the MCP client and open Chrome's
+  Copies the MCP server and browser extensions to a stable folder, creates a
+  korsan-mcp.cmd launcher, and can configure the client and open the browser's
   extension setup page.
   If no source is given, uses the checkout this script lives in; otherwise
   downloads the KorsanProject/KorsanMCP archive (main). Override with
@@ -18,7 +18,7 @@
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .\KorsanMCP.zip
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
+  powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Client opencode -Quick
 
 .EXAMPLE
   irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1 | iex
@@ -29,6 +29,9 @@ param(
     [string]$InstallDir = $env:KORSAN_INSTALL_DIR,
     [string]$BinDir = $env:KORSAN_BIN_DIR,
     [string]$Client,
+    [switch]$Quick,
+    [string]$Browser,
+    [string]$BrowserPath,
     [switch]$ConfigureClient,
     [switch]$OpenExtensionSetup
 )
@@ -43,20 +46,26 @@ $BinDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 
 function Fail([string]$Message) { throw $Message }
 
+if ($Quick -and -not $Client) { Fail "-Quick requires -Client." }
 if ($ConfigureClient -and -not $Client) { Fail "-ConfigureClient requires -Client." }
+if ($BrowserPath -and -not $Browser) { Fail "-BrowserPath requires -Browser." }
+$browserArgs = @()
+if ($Browser) { $browserArgs += @("--browser", $Browser) }
+if ($BrowserPath) { $browserArgs += @("--browser-path", $BrowserPath) }
 
-function Open-ChromeExtensionSetup([string]$ServerPath, [string]$ExtensionPath) {
-    try {
-        Set-Clipboard -Value $ExtensionPath -ErrorAction Stop
-        Write-Host "Extension folder copied to the clipboard."
-    } catch {
-        Write-Warning "Clipboard unavailable. Use the extension folder shown above."
+function Open-BrowserExtensionSetup([string]$ServerPath) {
+    $planJson = & node $ServerPath setup extension --json @browserArgs
+    if ($LASTEXITCODE -eq 0) {
+        try {
+            $plan = $planJson | ConvertFrom-Json
+            $selection = if ($plan.select) { $plan.select } else { $plan.directory }
+            Set-Clipboard -Value $selection -ErrorAction Stop
+            Write-Host "Extension path copied to the clipboard."
+        } catch {
+            Write-Warning "Clipboard unavailable. Use the extension path below."
+        }
     }
-
-    & node $ServerPath setup extension --open
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Open chrome://extensions/ and load the extension folder shown above."
-    }
+    & node $ServerPath setup extension --open @browserArgs
 }
 
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -87,6 +96,7 @@ function Expand-Source([string]$PathOrUrl, [string]$Destination) {
         $extension = if ($PathOrUrl -match '\.zip($|\?)') { ".zip" } else { ".tar.gz" }
         $archive = Join-Path $TempDir ("source" + $extension)
         Write-Host "Downloading $PathOrUrl"
+        $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -Uri $PathOrUrl -OutFile $archive -UseBasicParsing
     }
     if ($archive -match '\.zip$') {
@@ -149,9 +159,13 @@ try {
         !(Test-Path -LiteralPath (Join-Path $stage "extension\manifest.json") -PathType Leaf)) {
         Fail "The staged source is missing the server or browser extension."
     }
+    if (Test-Path -LiteralPath (Join-Path $stage "mcp\lib\browser-setup.mjs") -PathType Leaf) {
+        & node $stagedServer setup extension --browser firefox --json | Out-Null
+        if ($LASTEXITCODE -ne 0) { Fail "Could not prepare the Firefox-based extension." }
+    }
     $package = Get-Content -LiteralPath (Join-Path $stage "package.json") -Raw | ConvertFrom-Json
     if ($Client) {
-        if ($Client.StartsWith("-") -or $Client -in @("doctor", "extension", "instructions")) { Fail "Invalid client profile: $Client" }
+        if ($Client.StartsWith("-") -or $Client -in @("doctor", "extension", "instructions", "quick")) { Fail "Invalid client profile: $Client" }
         if (!(Test-Path -LiteralPath (Join-Path $stage "mcp\setup.mjs") -PathType Leaf)) {
             Fail "This source version has no client setup command."
         }
@@ -199,12 +213,17 @@ try {
     Set-Content -LiteralPath $launcher -Value $launcherLines -Encoding ASCII
 
     Write-Host "$AppName $($package.version) installed."
-    Write-Host "  Extension: $extensionPath"
     Write-Host "  Launcher:  $launcher"
+    if ($Quick) {
+        & node $serverPath setup quick $Client @browserArgs
+        if ($LASTEXITCODE -ne 0) { Fail "Could not finish setup for $Client. See the setup error above." }
+        return
+    }
     if ($OpenExtensionSetup) {
-        Open-ChromeExtensionSetup -ServerPath $serverPath -ExtensionPath $extensionPath
+        Open-BrowserExtensionSetup -ServerPath $serverPath
     } else {
-        Write-Host "Load the extension via chrome://extensions, Developer mode, Load unpacked."
+        Write-Host "  Chromium extension: $extensionPath"
+        Write-Host "Use the launcher with setup extension --open to prepare your browser."
     }
     if ($ConfigureClient) {
         & node $serverPath setup $Client --write

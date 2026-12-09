@@ -153,11 +153,13 @@
         retryCount = 0;
         lastError = null;
         setBadge("ok");
+        const manifest = korsanBrowser.runtime.getManifest();
         send(ws, {
           t: "hello",
           name: NAME,
           role: "extension",
-          version: korsanBrowser.runtime.getManifest().version,
+          version: manifest.version,
+          family: manifest.browser_specific_settings?.gecko ? "firefox" : "chromium",
           providers: Object.keys(ENGINES),
         });
         if (heartbeat) clearInterval(heartbeat);

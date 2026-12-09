@@ -42,8 +42,8 @@ jobs:
           test_root="$(mktemp -d)"
           trap 'rm -rf "$test_root"' EXIT
           export XDG_CONFIG_HOME="$test_root/config"
-          KORSAN_INSTALL_DIR="$test_root/Korsan ' install" KORSAN_BIN_DIR="$test_root/bin" sh scripts/install.sh --client opencode --configure-client
-          "$test_root/bin/korsan-mcp" setup extension --json | node --input-type=module -e '
+          KORSAN_INSTALL_DIR="$test_root/Korsan ' install" KORSAN_BIN_DIR="$test_root/bin" sh scripts/install.sh --client opencode --quick --browser zen
+          "$test_root/bin/korsan-mcp" setup extension --browser zen --json | node --input-type=module -e '
             import assert from "node:assert/strict";
             import { existsSync, readFileSync } from "node:fs";
             import path from "node:path";
@@ -53,6 +53,8 @@ jobs:
             assert.equal(server.command[0], process.execPath);
             assert.ok(existsSync(server.command[1]));
             assert.ok(existsSync(plan.manifest));
+            assert.equal(plan.family, "firefox");
+            assert.equal(plan.select, plan.manifest);
           '
 
       - name: Windows install and setup

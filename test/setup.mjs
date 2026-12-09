@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { EXTENSION_DIR, extensionPlan, selectBrowser } from "../mcp/lib/browser-setup.mjs";
 import { renderClient, runSetup, writeClientConfig } from "../mcp/setup.mjs";
 
 const server = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
@@ -48,7 +49,7 @@ test("setup instructions prints the web and image routing rules", async (context
 
 test("setup extension reports the exact folder and manifest for the browser chooser", async (context) => {
   const log = context.mock.method(console, "log", () => {});
-  assert.equal(await runSetup(["extension", "--json"]), 0);
+  assert.equal(await runSetup(["extension", "--browser", "chrome", "--json"]), 0);
   assert.equal(log.mock.callCount(), 1);
   const [output] = log.mock.calls[0].arguments;
   const plan = JSON.parse(output);
@@ -58,6 +59,34 @@ test("setup extension reports the exact folder and manifest for the browser choo
   assert.equal(plan.page, "chrome://extensions/");
   const manifest = JSON.parse(await readFile(plan.manifest, "utf8"));
   assert.equal(plan.name, manifest.name);
+  assert.equal(plan.family, "chromium");
+  assert.equal(plan.select, plan.directory);
+});
+
+test("setup uses the extension family for named browsers and custom executables", async (context) => {
+  const root = path.dirname(await configFile(context));
+  const source = path.join(root, "extension");
+  await cp(EXTENSION_DIR, source, { recursive: true });
+  const executable = path.join(root, "Custom Browser");
+  const [zen, waterfox, helium, custom] = await Promise.all([
+    selectBrowser("zen"), selectBrowser("waterfox"), selectBrowser("helium"), selectBrowser("chromium", executable),
+  ]);
+  const plans = await Promise.all([zen, waterfox, helium, custom].map((browser) => extensionPlan(browser, source)));
+  for (const plan of plans.slice(0, 2)) {
+    assert.equal(plan.family, "firefox");
+    assert.equal(plan.select, path.join(root, "extension-firefox", "manifest.json"));
+    assert.equal(plan.temporary, true);
+    const manifest = JSON.parse(await readFile(plan.manifest, "utf8"));
+    assert.ok(manifest.browser_specific_settings.gecko.id);
+    assert.ok(manifest.background.scripts.includes("service_worker.js"));
+  }
+  for (const plan of plans.slice(2)) {
+    assert.equal(plan.family, "chromium");
+    assert.equal(plan.select, source);
+    assert.equal(plan.temporary, false);
+  }
+  assert.equal(plans[2].page, "helium://extensions/");
+  assert.equal(custom.executable, executable);
 });
 
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {
@@ -101,10 +130,30 @@ test("setup leaves malformed configs and incompatible OpenCode entries intact", 
   await assert.rejects(writeClientConfig("opencode", file), /Could not parse/);
   assert.equal(await readFile(file, "utf8"), commented);
 
-  const oldConfig = renderClient("opencode-v1");
-  await writeFile(file, oldConfig);
-  await assert.rejects(writeClientConfig("opencode", file), /other dialect/);
-  assert.equal(await readFile(file, "utf8"), oldConfig);
+  const nativeConfig = renderClient("opencode");
+  await writeFile(file, nativeConfig);
+  await assert.rejects(writeClientConfig("opencode-v1", file), /OpenCode V2 server settings/);
+  assert.equal(await readFile(file, "utf8"), nativeConfig);
+});
+
+test("setup updates Korsan in a mixed OpenCode config without moving other servers", async (context) => {
+  const file = await configFile(context, "opencode.json");
+  const mixed = {
+    mcp: {
+      korsan: { type: "local", command: ["old-launcher"], enabled: true },
+      other: { type: "local", command: ["keep-launcher"] },
+      servers: { parallel: { type: "remote", url: "https://example.com/mcp" } },
+    },
+  };
+  const original = JSON.stringify(mixed);
+  await writeFile(file, original);
+  const result = await writeClientConfig("opencode", file);
+  assert.equal(await readFile(result.backup, "utf8"), original);
+  const config = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(config.mcp.korsan, { type: "local", command: [process.execPath, server], enabled: true });
+  assert.deepEqual(config.mcp.other, mixed.mcp.other);
+  assert.deepEqual(config.mcp.servers, mixed.mcp.servers);
+  assert.equal((await writeClientConfig("opencode", file)).changed, false);
 });
 
 test("setup preserves an existing remote connection with the same name", async (context) => {

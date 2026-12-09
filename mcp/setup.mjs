@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -6,11 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
-import { HOST, PORT } from "../shared/protocol.mjs";
+import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
+import { BROWSERS, EXTENSION_DIR as EXTENSION, extensionPlan, openBrowser, selectBrowser } from "./lib/browser-setup.mjs";
 
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url));
-const EXTENSION = fileURLToPath(new URL("../extension", import.meta.url));
 const SERVER_NAME = "korsan";
 const HOME = os.homedir();
 const CONFIG_HOME = process.env.XDG_CONFIG_HOME || path.join(HOME, ".config");
@@ -35,7 +34,7 @@ const CLIENTS = {
   gemini: { label: "Gemini CLI", file: path.join(HOME, ".gemini", "settings.json") },
   grok: { label: "Grok Build Terminal UI", file: GROK, format: "toml" },
   kiro: { label: "Kiro", file: path.join(HOME, ".kiro", "settings", "mcp.json") },
-  opencode: { label: "OpenCode V2", file: OPENCODE, keys: ["mcp", "servers"], format: "opencode", protocol: "legacy" },
+  opencode: { label: "OpenCode", file: OPENCODE, keys: ["mcp", "servers"], format: "opencode", protocol: "legacy" },
   "opencode-v1": { label: "OpenCode V1", file: OPENCODE, keys: ["mcp"], format: "opencode" },
   windsurf: { label: "Windsurf / Devin Desktop", hint: "the MCP configuration opened in Cascade settings" },
   "lm-studio": { label: "LM Studio", hint: "Edit mcp.json in LM Studio" },
@@ -90,6 +89,24 @@ function configSection(config, client) {
 
 function isObject(value) {
   return value && typeof value === "object" && !Array.isArray(value);
+}
+
+function openCodeClient(name, mcp) {
+  const isFlatEntry = (value) => isObject(value) && ["local", "remote"].includes(value.type);
+  const hasGroup = Object.hasOwn(mcp, "servers") && !isFlatEntry(mcp.servers);
+  const flatKorsan = Object.hasOwn(mcp, SERVER_NAME);
+  const groupedKorsan = hasGroup && isObject(mcp.servers) && Object.hasOwn(mcp.servers, SERVER_NAME);
+
+  if (name === "opencode-v1") {
+    if (groupedKorsan || (hasGroup && !flatKorsan)) {
+      throw new Error("This configuration uses OpenCode V2 server settings. Use setup opencode --write.");
+    }
+    return CLIENTS["opencode-v1"];
+  }
+  // OpenCode V2 accepts both layouts and gives a native entry precedence.
+  if (groupedKorsan) return CLIENTS.opencode;
+  if (flatKorsan || (!hasGroup && Object.values(mcp).some(isFlatEntry))) return CLIENTS["opencode-v1"];
+  return CLIENTS.opencode;
 }
 
 export function renderClient(name) {
@@ -147,19 +164,10 @@ export async function writeClientConfig(name, target) {
     }
     if (!isObject(config)) throw new Error("Expected a JSON object in " + file + ".");
   }
-  if (client.format === "opencode" && isObject(config.mcp)) {
-    const v2 = client.protocol === "legacy";
-    const isLegacyEntry = (value) => isObject(value) && ["local", "remote"].includes(value.type);
-    const hasV1 = Object.values(config.mcp).some(isLegacyEntry);
-    const hasV2 = Object.hasOwn(config.mcp, "servers") && !isLegacyEntry(config.mcp.servers);
-    if ((v2 && hasV1) || (!v2 && hasV2)) {
-      throw new Error("This OpenCode configuration uses the other dialect. Choose opencode for V2 or opencode-v1 for V1.");
-    }
-  }
-
-  const section = configSection(config, client);
+  const configClient = client.format === "opencode" && isObject(config.mcp) ? openCodeClient(name, config.mcp) : client;
+  const section = configSection(config, configClient);
   const existing = section[SERVER_NAME];
-  const entry = clientEntry(client, launchSettings());
+  const entry = clientEntry(configClient, launchSettings());
   if (Object.hasOwn(section, SERVER_NAME) && (!isObject(existing)
     || ["url", "httpUrl", "serverUrl"].some((key) => Object.hasOwn(existing, key))
     || (existing.type && existing.type !== (entry.type || "stdio")))) {
@@ -196,54 +204,37 @@ export async function writeClientConfig(name, target) {
   return { file, changed: true, backup };
 }
 
-function launchBrowser(command, args, waitForExit = false) {
-  return new Promise((resolve) => {
-    const browser = spawn(command, args, { detached: !waitForExit, stdio: "ignore" });
-    browser.once("error", () => resolve(false));
-    if (waitForExit) {
-      browser.once("exit", (code) => resolve(code === 0));
+function parseBrowserOptions(args, allowMode = false) {
+  const options = { browser: "auto" };
+  for (let i = 0; i < args.length; i += 1) {
+    const flag = args[i];
+    if (allowMode && !options.mode && ["--open", "--json"].includes(flag)) {
+      options.mode = flag;
+    } else if (flag === "--browser" || flag === "--browser-path") {
+      const value = args[i + 1];
+      if (!value || value.startsWith("--")) throw new Error(flag + " needs a value.");
+      options[flag === "--browser" ? "browser" : "executable"] = value;
+      i += 1;
     } else {
-      browser.once("spawn", () => {
-        browser.unref();
-        resolve(true);
-      });
+      throw new Error("Invalid setup option " + flag + ". Run setup --help.");
     }
-  });
+  }
+  return options;
 }
 
-async function openExtensionPage(page) {
-  if (process.platform === "darwin") {
-    return await launchBrowser("/usr/bin/open", ["-a", "Google Chrome", page], true)
-      || await launchBrowser("/usr/bin/open", ["-a", "Chromium", page], true);
-  }
-  if (process.platform === "win32") {
-    const roots = [process.env.LOCALAPPDATA, process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean);
-    for (const root of roots) {
-      const chrome = path.join(root, "Google", "Chrome", "Application", "chrome.exe");
-      if (await launchBrowser(chrome, [page])) return true;
-    }
-  }
-  if (process.platform === "linux" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
-    for (const chrome of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]) {
-      if (await launchBrowser(chrome, [page])) return true;
-    }
-  }
-  return false;
-}
-
-async function extensionSetup(option) {
-  const manifest = path.join(EXTENSION, "manifest.json");
-  const { name } = JSON.parse(await readFile(manifest, "utf8"));
-  const page = "chrome://extensions/";
+async function extensionSetup(option, browser) {
+  const plan = await extensionPlan(browser);
   if (option === "--json") {
-    console.log(JSON.stringify({ name, directory: EXTENSION, manifest, page }, null, 2));
+    console.log(JSON.stringify(plan, null, 2));
     return 0;
   }
-  console.log("Extension folder: " + EXTENSION);
-  console.log("In " + page + ", enable Developer mode, click Load unpacked, and select that folder.");
-  console.log("If " + name + " is already loaded from this folder, click Reload on its card.");
-  if (option === "--open" && !(await openExtensionPage(page))) {
-    console.error("Could not open a local Chrome window. Open " + page + " in your browser.");
+  const action = plan.temporary ? "Load Temporary Add-on" : "Developer mode → Load unpacked";
+  console.log(browser.name + " · " + plan.page + " → " + action);
+  console.log("Select: " + plan.select);
+  console.log("Use Reload if " + plan.name + " is already loaded from this path.");
+  if (plan.temporary) console.log("Load the temporary add-on again after restarting the browser.");
+  if (option === "--open" && !(await openBrowser(browser))) {
+    console.error("Open " + plan.page + " in " + browser.name + ", or pass its application path with --browser-path.");
     return 1;
   }
   return 0;
@@ -252,29 +243,62 @@ async function extensionSetup(option) {
 async function doctor(json) {
   const address = "http://" + HOST + ":" + PORT + "/health";
   const health = await readBridgeHealth();
+  const extensionPath = health?.extensionFamily === "firefox"
+    ? path.join(path.dirname(EXTENSION), "extension-firefox")
+    : EXTENSION;
   if (json) {
     const report = {
       bridge_address: address,
       bridge_running: Boolean(health),
       extension_connected: health?.extension === true,
+      installed_version: VERSION,
+      bridge_version: health?.serverVersion ?? null,
+      extension_version: health?.extensionVersion ?? null,
+      extension_family: health?.extensionFamily ?? null,
       server_path: SERVER,
-      extension_path: EXTENSION,
+      extension_path: extensionPath,
     };
     console.log(JSON.stringify(report, null, 2));
     return report.extension_connected ? 0 : 1;
   }
   console.log("Node " + process.versions.node + " at " + process.execPath);
   console.log("Server " + SERVER);
-  console.log("Extension " + EXTENSION);
+  console.log("Extension " + extensionPath);
   if (!health) {
     console.error("Bridge unavailable at " + address + ". Start KorsanMCP from an MCP client and check the configured port.");
     return 1;
   }
   if (!health.extension) {
-    console.error("Bridge running. Open Chrome and load Korsan MCP Bridge from the extension path above.");
+    console.error("Bridge running. Use setup extension --open to load Korsan MCP Bridge in your browser.");
     return 1;
   }
   console.log("Bridge running and browser extension connected at " + HOST + ":" + PORT);
+  return 0;
+}
+
+function printConfigResult(result) {
+  console.log((result.changed ? "Configured " : "Already configured in ") + result.file);
+  if (result.backup) console.log("Backup " + result.backup);
+}
+
+async function quickSetup(name, options) {
+  const client = getClient(name);
+  const browser = await selectBrowser(options.browser, options.executable);
+  const result = await writeClientConfig(name);
+  printConfigResult(result);
+  const health = await readBridgeHealth();
+  const sameFamily = !health?.extensionFamily || health.extensionFamily === browser.family;
+  const sameVersion = health?.extensionVersion === VERSION;
+  if (options.browser === "auto" && health?.extension && sameFamily && sameVersion) {
+    console.log("Browser extension connected.");
+  } else {
+    await extensionSetup("--open", browser);
+  }
+  if (result.changed || health?.serverVersion !== VERSION) {
+    console.log("Start a fresh " + client.label + " session and run korsan_status to verify.");
+  } else {
+    console.log("Run korsan_status in " + client.label + " to verify.");
+  }
   return 0;
 }
 
@@ -286,14 +310,17 @@ export async function runSetup(args) {
         "Usage: korsan-mcp setup --list",
         "       korsan-mcp setup CLIENT",
         "       korsan-mcp setup CLIENT --write [FILE]",
-        "       korsan-mcp setup extension [--open | --json]",
+        "       korsan-mcp setup quick CLIENT [--browser NAME] [--browser-path FILE]",
+        "       korsan-mcp setup extension [--open | --json] [--browser NAME] [--browser-path FILE]",
+        "       korsan-mcp setup extension --list",
         "       korsan-mcp setup instructions",
         "       korsan-mcp setup doctor [--json]",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
-        "Use setup extension to find the extension folder or open Chrome's extension page.",
+        "Use setup quick to configure the client and open extension setup when needed.",
+        "Use setup extension to prepare the Chromium or Firefox build and open your browser's extension page.",
         "Use setup instructions to print a Markdown block for your client's instruction file.",
-        "Load the Chrome extension from " + EXTENSION,
+        "Chromium extension folder: " + EXTENSION,
       ].join("\n"));
       return 0;
     }
@@ -303,8 +330,14 @@ export async function runSetup(args) {
       }
       return 0;
     }
-    if (name === "extension" && args.length <= 2 && [undefined, "--open", "--json"].includes(option)) {
-      return await extensionSetup(option);
+    if (name === "quick" && option) return await quickSetup(option, parseBrowserOptions(args.slice(2)));
+    if (name === "extension") {
+      if (option === "--list" && args.length === 2) {
+        for (const browser of BROWSERS.values()) console.log(browser.id + "\t" + browser.family + "\t" + browser.name);
+        return 0;
+      }
+      const options = parseBrowserOptions(args.slice(1), true);
+      return await extensionSetup(options.mode, await selectBrowser(options.browser, options.executable));
     }
     if (name === "doctor" && args.length <= 2 && [undefined, "--json"].includes(option)) {
       return await doctor(option === "--json");
@@ -314,9 +347,7 @@ export async function runSetup(args) {
       return 0;
     }
     if (option === "--write" && args.length <= 3) {
-      const result = await writeClientConfig(name, target);
-      console.log((result.changed ? "Configured " : "Already configured in ") + result.file);
-      if (result.backup) console.log("Backup " + result.backup);
+      printConfigResult(await writeClientConfig(name, target));
       return 0;
     }
     if (args.length !== 1) throw new Error("Invalid setup arguments. Run setup --help.");

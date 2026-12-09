@@ -1,6 +1,6 @@
 import http from "node:http";
 import { acceptWebSocket } from "./ws.mjs";
-import { HOST, PORT } from "../../shared/protocol.mjs";
+import { HOST, PORT, VERSION } from "../../shared/protocol.mjs";
 
 const MAX_BODY = 80 * 1024 * 1024;
 const BRIDGE_NAME = "korsan-mcp-bridge";
@@ -59,6 +59,7 @@ export class Bridge {
     this.role = null;
     this.server = null;
     this.extension = null;
+    this.extensionInfo = null;
     this.pending = new Map();
     this.sequence = 0;
     this.startedAt = Date.now();
@@ -93,6 +94,7 @@ export class Bridge {
     if (this.extension) {
       try { this.extension.close(); } catch {}
       this.extension = null;
+      this.extensionInfo = null;
     }
     if (!this.server) return;
     await new Promise((resolve) => this.server.close(resolve));
@@ -129,7 +131,7 @@ export class Bridge {
   async call(provider, op, args, { timeoutMs = 60000 } = {}) {
     if (this.role === "follower") return this._forward(provider, op, args, timeoutMs);
     if (!this.extension) {
-      throw fail("Chrome extension is not connected. Load Korsan MCP Bridge and keep Chrome open.", "no_extension");
+      throw fail("Browser extension is not connected. Run setup extension --open and keep the browser open.", "no_extension");
     }
     return this._rpc(provider, op, args, timeoutMs);
   }
@@ -213,7 +215,10 @@ export class Bridge {
         ok: true,
         name: BRIDGE_NAME,
         role: this.role,
+        serverVersion: VERSION,
         extension: Boolean(this.extension),
+        extensionVersion: this.extensionInfo?.version ?? null,
+        extensionFamily: this.extensionInfo?.family ?? null,
         uptimeMs: Date.now() - this.startedAt,
       });
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -262,6 +267,7 @@ export class Bridge {
       try { this.extension.close(); } catch {}
     }
     this.extension = ws;
+    this.extensionInfo = null;
     this.log("extension connected");
     ws.onmessage = (raw) => this._handleExtensionMessage(ws, raw);
     ws.onclose = () => {
@@ -273,6 +279,7 @@ export class Bridge {
       }
       if (this.extension === ws) {
         this.extension = null;
+        this.extensionInfo = null;
         this.log("extension disconnected");
       }
     };
@@ -281,6 +288,13 @@ export class Bridge {
   _handleExtensionMessage(ws, raw) {
     let message = null;
     try { message = JSON.parse(String(raw)); } catch { return; }
+    if (message?.t === "hello" && ws === this.extension) {
+      this.extensionInfo = {
+        version: typeof message.version === "string" ? message.version.slice(0, 64) : null,
+        family: ["chromium", "firefox"].includes(message.family) ? message.family : null,
+      };
+      return;
+    }
     if (!message || message.t !== "rpc") return;
     const pending = this.pending.get(message.id);
     if (!pending || pending.ws !== ws) return;

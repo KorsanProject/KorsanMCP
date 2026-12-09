@@ -37,17 +37,17 @@ sh scripts/install.sh
 
 The installer prints the launcher and Chrome extension paths. Pass `--client cursor` on Linux or macOS, or `-Client cursor` in PowerShell, to print a client configuration during installation.
 
-From a checkout, configure Cursor and open the extension setup page with one command.
+From a checkout, configure Cursor and prepare the default browser with one command.
 
 ```sh
-sh scripts/install.sh --client cursor --configure-client --open-extension-setup
+sh scripts/install.sh --client cursor --quick
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -Quick
 ```
 
-Both installers use the selected client's profile. Chrome's **Load unpacked** chooser takes the installed extension folder. On Windows, the installer also copies the path to the clipboard. Click **Reload** on an existing KorsanMCP card for the same folder and restart the client.
+Use `-Browser NAME` on Windows or `--browser NAME` on macOS and Linux to select another browser. The quick installer writes the client configuration and prints the exact folder or manifest to select. [Quick setup from GitHub](../INSTALL.md)
 
 From a checkout you can also install the launcher with `npm install -g .`. Run `korsan-mcp setup --help` to see the bundled extension path.
 
@@ -74,24 +74,29 @@ The middle command prints a configuration with absolute paths to Node.js and the
 | Grok Build Terminal UI | `grok` | `[mcp_servers.korsan]` in `config.toml` |
 | Gemini CLI | `gemini` | User `~/.gemini/settings.json` |
 | Kiro IDE and CLI | `kiro` | User `~/.kiro/settings/mcp.json` |
-| OpenCode | `opencode` or `opencode-v1` | User OpenCode config. Select the profile for your OpenCode version. |
+| OpenCode | `opencode` | User OpenCode config, including existing V1 and V2 entries |
 | Windsurf / Devin Desktop | `windsurf` | Open the MCP configuration from the app's settings |
 | LM Studio | `lm-studio` | Program → Install → Edit mcp.json |
 | Cline | `cline` | Open the MCP server configuration from Cline |
 | Roo Code | `roo` | Workspace `.roo/mcp.json` |
 | Other local MCP clients | `generic` | Add the generated command and arguments as a stdio server |
 
-Native Copilot and VS Code editor-managed configurations use different formats. OpenCode V2 groups server entries under `mcp.servers`. [Copilot and VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode migration guide](https://opencode.ai/docs/migrate-v1/#mcp-servers)
+Native Copilot and VS Code editor-managed configurations use different formats. `setup opencode --write` preserves the existing Korsan entry's layout and chooses the existing config layout for a new entry. Use `opencode-v1` to request the V1 layout for a new file. [Copilot and VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode migration guide](https://opencode.ai/docs/migrate-v1/#mcp-servers)
 
 ChatGPT web connects custom MCP servers over HTTP or SSE. KorsanMCP's setup profiles use local stdio. [ChatGPT custom MCP server documentation](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
 ## Load the extension
 
-Download and extract the Chrome ZIP from [GitHub Releases](https://github.com/KorsanProject/KorsanMCP/releases), or use the extension directory printed by the installer. Keep the local MCP server installed on the same machine.
+Use the path printed by the installer or run `korsan-mcp setup extension --open`. You can select any recognized browser with `--browser NAME`. Run `korsan-mcp setup extension --list` to see the profiles.
 
-1. `chrome://extensions` → Developer mode.
-2. Load unpacked → the directory containing `manifest.json`.
-3. Reload after any file change.
+| Family | Examples | Select in the browser |
+|---|---|---|
+| Chromium-based | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite | The printed folder via **Developer mode → Load unpacked** |
+| Firefox-based | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon | The printed `manifest.json` via **Load Temporary Add-on** |
+
+For a compatible browser outside the list, use `--browser chromium` or `--browser firefox` with `--browser-path` and its absolute application path. Extension support depends on the desktop build's WebExtensions APIs. [Desktop browser families](https://wiki.archlinux.org/title/Web_browsers)
+
+The `chrome` and `firefox` ZIPs in Releases contain the builds for their respective browser families. Keep the MCP server on the same computer. [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases)
 
 Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected providers (`2/4`); clicking never opens a page.
 
@@ -177,7 +182,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
 
 Removes `app`, `app.old`, and the launcher; keeps `threads.json` and Chrome sessions. Pass `--remove-path` / `-RemovePath` to clean PATH.
 
-## Firefox
+## Firefox-based package details
 
 The Firefox ZIP in Releases can be extracted and loaded through `about:debugging` → This Firefox → Load Temporary Add-on. Select its `manifest.json`.
 
@@ -190,7 +195,7 @@ sh scripts/build-firefox.sh
 
 Then `about:debugging` → This Firefox → Load Temporary Add-on → `extension-firefox/manifest.json`.
 
-Firefox support is experimental. Load the add-on again after restarting Firefox. [Mozilla's extension setup guide](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Your_first_WebExtension#installing)
+These browsers unload temporary add-ons on restart. Load the add-on again when you reopen the browser. [Mozilla's extension setup guide](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Your_first_WebExtension#installing)
 
 ## Development
 

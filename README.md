@@ -2,17 +2,22 @@
 
 [Türkçe](README.tr.md)
 
-Give your AI current web answers and image reading through your browser. Works with Google AI Mode, Claude, Qwen, and Hark.
+KorsanMCP is a local MCP server and browser extension that connects your AI client to services you're signed in to. Your browser sessions provide access without separate API keys.
+
+- **Google AI Mode** finds current information with sources and reads images for text-only models.
+- **Claude** helps plan, review, and write code.
+- **Qwen** can answer directly or take over when Claude is unavailable.
+- **Hark** handles tasks that need its own browser or virtual machine.
 
 ## Install
 
 Paste this into an AI coding agent that can run commands on your computer.
 
 ```text
-Install KorsanMCP on this computer, including the browser extension. Follow https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md and verify that it works.
+Run the quick install from https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md for my AI client and browser, then verify it works.
 ```
 
-An agent with desktop access can load the extension for you. It will tell you if it needs a browser click or sign-in from you.
+The installer prepares the right extension for Chromium-based or Firefox-based browsers. An agent with desktop access can load it for you.
 
 ## Try it
 
