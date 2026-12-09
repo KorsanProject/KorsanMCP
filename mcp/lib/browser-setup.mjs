@@ -1,7 +1,6 @@
-import { execFile, spawn } from "node:child_process";
-import { cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { access, cp, mkdtemp, readFile, readdir, readlink, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 export const EXTENSION_DIR = fileURLToPath(new URL("../../extension", import.meta.url));
@@ -9,12 +8,24 @@ export const EXTENSION_DIR = fileURLToPath(new URL("../../extension", import.met
 // App name, commands on PATH, and common installation paths on Windows.
 const chromium = {
   chrome: ["Google Chrome", ["google-chrome", "google-chrome-stable", "chrome"], ["Google/Chrome/Application/chrome.exe"]],
+  "chrome-beta": ["Google Chrome Beta", ["google-chrome-beta"], ["Google/Chrome Beta/Application/chrome.exe"]],
+  "chrome-dev": ["Google Chrome Dev", ["google-chrome-unstable"], ["Google/Chrome Dev/Application/chrome.exe"]],
+  "chrome-canary": ["Google Chrome Canary", [], ["Google/Chrome SxS/Application/chrome.exe"]],
+  "chrome-for-testing": ["Google Chrome for Testing", ["chrome-for-testing"], ["chrome-win64/chrome.exe", "chrome-win32/chrome.exe"]],
   chromium: ["Chromium", ["chromium", "chromium-browser"], ["Chromium/Application/chrome.exe"]],
   edge: ["Microsoft Edge", ["microsoft-edge", "microsoft-edge-stable", "msedge"], ["Microsoft/Edge/Application/msedge.exe"]],
+  "edge-beta": ["Microsoft Edge Beta", ["microsoft-edge-beta"], ["Microsoft/Edge Beta/Application/msedge.exe"]],
+  "edge-dev": ["Microsoft Edge Dev", ["microsoft-edge-dev"], ["Microsoft/Edge Dev/Application/msedge.exe"]],
+  "edge-canary": ["Microsoft Edge Canary", [], ["Microsoft/Edge SxS/Application/msedge.exe"]],
   brave: ["Brave Browser", ["brave-browser", "brave-browser-stable", "brave"], ["BraveSoftware/Brave-Browser/Application/brave.exe"]],
+  "brave-beta": ["Brave Browser Beta", ["brave-browser-beta"], ["BraveSoftware/Brave-Browser-Beta/Application/brave.exe"]],
+  "brave-nightly": ["Brave Browser Nightly", ["brave-browser-nightly"], ["BraveSoftware/Brave-Browser-Nightly/Application/brave.exe"]],
+  "brave-origin": ["Brave Origin", ["brave-origin"]],
   vivaldi: ["Vivaldi", ["vivaldi", "vivaldi-stable"], ["Vivaldi/Application/vivaldi.exe"]],
   opera: ["Opera", ["opera"], ["Opera/opera.exe", "Opera/launcher.exe"]],
   "opera-gx": ["Opera GX", ["opera-gx"], ["Opera GX/opera.exe", "Opera GX/launcher.exe"]],
+  "opera-air": ["Opera Air", ["opera-air"], ["Opera Air/opera.exe", "Opera Air/launcher.exe"]],
+  "opera-neon": ["Opera Neon", ["opera-neon"]],
   helium: ["Helium", ["helium", "helium-browser"], ["imput/Helium/Application/chrome.exe"]],
   arc: ["Arc", []],
   dia: ["Dia", []],
@@ -32,11 +43,38 @@ const chromium = {
   iron: ["SRWare Iron", ["iron", "srware-iron"], ["SRWare Iron/iron.exe"]],
   "avast-secure-browser": ["Avast Secure Browser", ["avast-secure-browser"], ["AVAST Software/Browser/Application/AvastBrowser.exe"]],
   "avg-secure-browser": ["AVG Secure Browser", ["avg-secure-browser"], ["AVG/Browser/Application/AVGBrowser.exe"]],
+  "360-secure": ["360 Secure Browser", ["360se", "360\u5b89\u5168\u6d4f\u89c8\u5668"]],
+  "360-extreme": ["360 Extreme Browser", ["360chrome", "360chromex", "360\u6781\u901f\u6d4f\u89c8\u5668", "360\u6781\u901f\u6d4f\u89c8\u5668X"]],
   "comodo-dragon": ["Comodo Dragon", ["comodo-dragon"], ["Comodo/Dragon/dragon.exe"]],
+  "avira-secure-browser": ["Avira Secure Browser", ["avira-secure-browser"]],
+  aloha: ["Aloha Browser", ["aloha-browser"]],
+  ardia: ["Ardia", ["ardia"]],
+  aside: ["Aside", ["aside-browser"]],
+  atlas: ["ChatGPT Atlas", ["chatgpt-atlas"]],
+  blisk: ["Blisk", ["blisk"]],
+  browseros: ["BrowserOS", ["browseros"]],
+  catsxp: ["Catsxp", ["catsxp"], ["CatsxpSoftware/Catsxp/Application/catsxp.exe"]],
+  comet: ["Comet", ["perplexity-comet", "comet-browser"]],
+  ecosia: ["Ecosia Browser", ["ecosia-browser"]],
+  fellou: ["Fellou", ["fellou"]],
+  "ghost-browser": ["Ghost Browser", ["ghost-browser"]],
+  island: ["Island Enterprise Browser", ["island-browser"]],
+  maxthon: ["Maxthon", ["maxthon", "maxthon-browser"]],
+  meridian: ["Meridian", ["meridian-browser"]],
+  "norton-neo": ["Norton Neo", ["norton-neo"]],
+  "norton-private-browser": ["Norton Private Browser", ["norton-private-browser"]],
+  phi: ["Phi", ["phi-browser"]],
+  samsung: ["Samsung Browser", ["samsung-internet", "samsung-browser"]],
+  strawberry: ["Strawberry", ["strawberry-browser"]],
+  ulaa: ["Ulaa", ["ulaa", "ulaa-browser"]],
+  wavebox: ["Wavebox", ["wavebox"]],
 };
 
 const firefox = {
-  firefox: ["Firefox", ["firefox", "firefox-esr"], ["Mozilla Firefox/firefox.exe"]],
+  firefox: ["Firefox", ["firefox"], ["Mozilla Firefox/firefox.exe"]],
+  "firefox-esr": ["Firefox ESR", ["firefox-esr"], ["Mozilla Firefox ESR/firefox.exe"]],
+  "firefox-beta": ["Firefox Beta", ["firefox-beta"], ["Mozilla Firefox Beta/firefox.exe"]],
+  "firefox-nightly": ["Firefox Nightly", ["firefox-nightly"], ["Firefox Nightly/firefox.exe"]],
   "firefox-developer": ["Firefox Developer Edition", ["firefox-developer-edition", "firefox-devedition"], ["Firefox Developer Edition/firefox.exe"]],
   zen: ["Zen Browser", ["zen", "zen-browser"], ["Zen Browser/zen.exe", "Zen/zen.exe"]],
   waterfox: ["Waterfox", ["waterfox"], ["Waterfox/waterfox.exe"]],
@@ -48,87 +86,182 @@ const firefox = {
   firedragon: ["FireDragon", ["firedragon"]],
   midori: ["Midori", ["midori", "midori-browser"]],
   abrowser: ["Abrowser", ["abrowser"]],
+  glide: ["Glide", ["glide-browser"]],
+  r3dfox: ["r3dfox", ["r3dfox"], ["r3dfox/r3dfox.exe"]],
+  mercury: ["Mercury Browser", ["mercury-browser", "mercury-firefox"]],
+  ghostery: ["Ghostery Private Browser", ["ghostery-private-browser"]],
 };
 
 const pages = {
-  edge: "edge://extensions/",
-  brave: "brave://extensions/",
+  "360-extreme": "chrome://myextensions/",
+  "360-secure": "se://extensions/",
+  arc: "arc://extensions/",
+  dia: "dia://extensions/",
   helium: "helium://extensions/",
-  vivaldi: "vivaldi://extensions/",
   opera: "opera:extensions",
-  "opera-gx": "opera:extensions",
+  vivaldi: "vivaldi://extensions/",
+  whale: "whale://extensions/",
   yandex: "browser://extensions/",
 };
 
 export const BROWSERS = new Map(Object.entries({ chromium, firefox }).flatMap(([family, entries]) =>
   Object.entries(entries).map(([id, [name, commands, windows = []]]) => [id, {
     id, name, family, commands, windows,
-    page: family === "firefox" ? "about:debugging#/runtime/this-firefox" : pages[id] || "chrome://extensions/",
+    page: family === "firefox" ? "about:debugging#/runtime/this-firefox"
+      : pages[id] || pages[id.split("-")[0]]
+        || (/^(edge|brave)(-|$)/.test(id) ? id.split("-")[0] + "://extensions/" : "chrome://extensions/"),
   }]),
 ));
 
-const query = promisify(execFile);
-
-async function readCommand(command, args) {
+async function readCommand(command, args, timeout = 1500) {
   try {
-    const { stdout } = await query(command, args, { timeout: 1500, windowsHide: true, maxBuffer: 8192 });
-    return stdout.trim();
+    return await new Promise((resolve, reject) => {
+      execFile(command, args, { timeout, windowsHide: true, maxBuffer: 131072 }, (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout.trim());
+      });
+    });
   } catch {
     return "";
   }
 }
 
-function browserFromHint(hint) {
-  const compact = (value) => value.toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "");
-  const key = compact(hint);
-  const candidates = [...BROWSERS.values()].flatMap((browser) =>
-    [browser.id, browser.name, ...browser.commands].map((alias) => [compact(alias), browser]),
-  );
-  candidates.sort(([left], [right]) => right.length - left.length);
-  return candidates.find(([alias]) => key === alias)?.[1]
-    || candidates.find(([alias]) => alias.length > 3 && key.includes(alias))?.[1]
-    || (key.startsWith("zenurl") || /(?:^|[/\\])zen(?:\.app|\.exe)?$/i.test(hint) ? BROWSERS.get("zen") : undefined);
+const compact = (value) => value.toLowerCase().normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "");
+const aliases = new Map([...BROWSERS.values()].flatMap((browser) =>
+  [browser.id, browser.name, ...browser.commands].map((alias) => [compact(alias), browser]),
+));
+const installations = [...BROWSERS.values()].flatMap((browser) => browser.windows.map((location) => ["/" + location.toLowerCase(), browser]));
+const genericNames = ["chrome", "chromium", "edge", "firefox"];
+const excluded = new Set(["electron", "seamonkey", "palemoon", "basilisk", "thunderbird", "msedgewebview2", "waterfoxclassic"]);
+
+const windowsHelper = fileURLToPath(new URL("./windows-browser.ps1", import.meta.url));
+const windowsPowerShell = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Sta", "-ExecutionPolicy", "Bypass", "-File", windowsHelper];
+
+function arrayFromJson(value) {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
-async function windowsDefault() {
-  const association = "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice";
-  const value = await readCommand("reg.exe", ["query", association, "/v", "ProgId"]);
-  const id = value.match(/\bProgId\s+REG_\w+\s+([\w.-]+)/i)?.[1];
-  if (!id) return null;
-  const command = await readCommand("reg.exe", ["query", "HKCR\\" + id + "\\shell\\open\\command", "/ve"]);
-  const executable = command.match(/REG_(?:EXPAND_)?SZ\s+(?:"([^"]+\.exe)"|([^"\r\n]+?\.exe)(?=\s|$))/i);
-  const binary = executable?.[1] || executable?.[2];
-  const browser = (binary && browserFromHint(path.dirname(binary))) || browserFromHint(id)
-    || (binary && browserFromHint(path.basename(binary)));
-  if (browser) return { ...browser, executable: binary && path.isAbsolute(binary) ? binary : undefined };
-  return null;
-}
-
-async function defaultBrowser() {
-  if (process.platform === "win32") return await windowsDefault();
-  if (process.platform === "linux") {
-    const desktop = await readCommand("xdg-settings", ["get", "default-web-browser"]);
-    const browser = browserFromHint(desktop);
-    if (browser) return { ...browser, desktop };
+async function openWindows() {
+  if (process.platform === "win32") {
+    return arrayFromJson(await readCommand("powershell.exe", [...windowsPowerShell, "-Mode", "list"], 6000));
+  }
+  if (process.platform === "linux" && process.env.DISPLAY && process.env.XDG_SESSION_TYPE !== "wayland") {
+    const props = await readCommand("xprop", ["-root", "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST_STACKING"]);
+    const active = props.match(/_NET_ACTIVE_WINDOW[^\r\n]*\b(0x[0-9a-f]+)/i)?.[1];
+    const windows = props.match(/_NET_CLIENT_LIST_STACKING[^\r\n]*/)?.[0].match(/0x[0-9a-f]+/gi) || [];
+    const stack = [...new Set([active, ...windows.reverse()])].filter((id) => id && id !== "0x0").slice(0, 32);
+    return (await Promise.all(stack.map(async (window) => {
+      const property = await readCommand("xprop", ["-id", window, "_NET_WM_PID"]);
+      const pid = Number(property.match(/=\s*(\d+)/)?.[1]);
+      const executable = pid ? await readlink("/proc/" + pid + "/exe").catch(() => "") : "";
+      return executable ? { window, pid, executable, foreground: window === active } : null;
+    }))).filter(Boolean);
   }
   if (process.platform === "darwin") {
-    const code = 'ObjC.import("AppKit"); ObjC.unwrap($.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.invalid")).path)';
-    const executable = await readCommand("/usr/bin/osascript", ["-l", "JavaScript", "-e", code]);
-    const browser = browserFromHint(executable);
-    if (browser) return { ...browser, executable };
+    const code = `
+      ObjC.import("AppKit"); ObjC.import("CoreGraphics");
+      const front = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+      const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1, 0));
+      JSON.stringify(windows.filter(w => w.kCGWindowLayer === 0).slice(0, 32).map(w => {
+        const pid = w.kCGWindowOwnerPID;
+        try {
+          const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+          const executable = ObjC.unwrap(app.executableURL.path);
+          return executable && {window: String(w.kCGWindowNumber), pid, executable, product: ObjC.unwrap(app.localizedName), foreground: pid === front};
+        } catch {
+          return null;
+        }
+      }).filter(Boolean));
+    `;
+    return arrayFromJson(await readCommand("/usr/bin/osascript", ["-l", "JavaScript", "-e", code], 2500));
+  }
+  return [];
+}
+
+async function hasFile(file) {
+  try { await access(file); return true; } catch { return false; }
+}
+
+async function familyFromFiles(executable) {
+  const directory = path.dirname(executable);
+  if (await hasFile(path.join(directory, "xul.dll")) || await hasFile(path.join(directory, "libxul.so"))
+    || await hasFile(path.join(directory, "XUL"))) return "firefox";
+  if (process.platform === "win32") {
+    const entries = await readdir(directory).catch(() => []);
+    for (const relative of ["", ...entries.filter((entry) => /^\d+\.\d+\./.test(entry))]) {
+      if (await hasFile(path.join(directory, relative, "chrome.dll")) || await hasFile(path.join(directory, relative, "msedge.dll"))) return "chromium";
+    }
+  } else if (process.platform === "darwin") {
+    const frameworks = await readdir(path.resolve(directory, "../Frameworks")).catch(() => []);
+    if (frameworks.some((entry) => /(?:Chrome|Chromium) Framework\.framework$/i.test(entry))) return "chromium";
+  } else {
+    const entries = await readdir(directory).catch(() => []);
+    const resources = await readdir(path.join(directory, "resources")).catch(() => []);
+    if (entries.includes("chrome-sandbox") && entries.includes("resources.pak") &&
+      !resources.some((entry) => ["app.asar", "app", "electron.asar"].includes(entry))) return "chromium";
   }
   return null;
 }
 
-export async function selectBrowser(name = "auto", executable) {
+export async function pickOpenBrowser(windows, requested, executable) {
+  const ordered = [...windows.filter((item) => item.foreground), ...windows.filter((item) => !item.foreground)];
+  for (const window of ordered) {
+    if (typeof window.executable !== "string" || !path.isAbsolute(window.executable)) continue;
+    if (executable && !matchesExecutable(window.executable, executable)) continue;
+    const binary = path.basename(window.executable).replace(/(?:\.exe|-bin)$/i, "");
+    if ([binary, window.product].filter(Boolean).some((hint) => excluded.has(compact(hint)))) continue;
+    const parents = path.dirname(window.executable).split(/[/\\]/).slice(-4).reverse().map((part) => part.replace(/\.app$/i, ""));
+    const windowsPath = window.executable.toLowerCase().replace(/\\/g, "/");
+    const installed = installations.find(([suffix]) => windowsPath.endsWith(suffix))?.[1];
+    const matches = [window.product, ...parents, binary].filter(Boolean).map((hint) => aliases.get(compact(hint))).filter(Boolean);
+    const recognized = installed || matches.find((entry) => !genericNames.includes(entry.id)) || matches[0];
+    const family = recognized?.family || (executable && requested?.family) || await familyFromFiles(window.executable);
+    if (!family) continue;
+    if (requested && (requested.family !== family || (!executable && !["chromium", "firefox"].includes(requested.id) && requested.id !== recognized?.id))) continue;
+    const profile = recognized || { ...BROWSERS.get(family), name: window.product || binary };
+    return { ...profile, executable: window.executable, window: window.window, pid: window.pid };
+  }
+  return null;
+}
+
+function matchesExecutable(actual, requested) {
+  const resolved = path.resolve(requested);
+  if (process.platform === "win32") return actual.toLowerCase() === resolved.toLowerCase();
+  if (process.platform === "darwin" && resolved.endsWith(".app")) return actual.startsWith(resolved + "/Contents/MacOS/");
+  return actual === resolved;
+}
+
+export async function runBrowserSetup(browser, plan, mode) {
+  if (process.platform !== "win32" || !browser.window || !browser.pid) return { status: "needs-input", action: "page" };
+  const response = await readCommand("powershell.exe", [...windowsPowerShell,
+    "-Mode", mode, "-Window", String(browser.window), "-BrowserProcess", String(browser.pid),
+    "-Page", plan.page, "-Selection", plan.select, "-Family", plan.family, "-ExtensionName", plan.name,
+  ], mode === "open" ? 6500 : 18000);
+  try {
+    const result = JSON.parse(response);
+    if (["loaded", "opened", "needs-input"].includes(result.status)) return result;
+  } catch {
+    // The desktop can be unavailable to a non-interactive process.
+  }
+  return { status: "needs-input", action: "page" };
+}
+
+export async function selectBrowser(name = "auto", executable, openOnly = false) {
   const id = name.toLowerCase();
   if (executable && (id === "auto" || !path.isAbsolute(executable))) {
     throw new Error("--browser-path requires a browser name or family and an absolute application path.");
   }
-  if (id === "auto") return await defaultBrowser() || BROWSERS.get("chrome");
-  const browser = BROWSERS.get(id) || [...BROWSERS.values()].find((entry) => entry.name.toLowerCase() === id);
-  if (!browser) {
+  const browser = id === "auto" ? null : BROWSERS.get(id) || [...BROWSERS.values()].find((entry) => entry.name.toLowerCase() === id);
+  if (id !== "auto" && !browser) {
     throw new Error("Unknown browser " + name + ". Use setup extension --list or choose chromium or firefox with --browser-path.");
+  }
+  if (openOnly || id === "auto") {
+    return await pickOpenBrowser(await openWindows(), browser, executable);
   }
   return { ...browser, executable };
 }
@@ -168,47 +301,7 @@ export async function extensionPlan(browser, source = EXTENSION_DIR) {
   const manifest = path.join(directory, "manifest.json");
   const { name } = JSON.parse(await readFile(manifest, "utf8"));
   return {
-    name, browser: browser.id, family: browser.family, page: browser.page,
+    name, browser: browser.id, browser_name: browser.name, family: browser.family, page: browser.page,
     directory, manifest, select: temporary ? manifest : directory, temporary,
   };
-}
-
-function launch(command, args, waitForExit = false) {
-  return new Promise((resolve) => {
-    let child;
-    try { child = spawn(command, args, { detached: !waitForExit, stdio: "ignore" }); }
-    catch { resolve(false); return; }
-    child.once("error", () => resolve(false));
-    if (waitForExit) child.once("exit", (code) => resolve(code === 0));
-    else child.once("spawn", () => {
-      child.unref();
-      resolve(true);
-    });
-  });
-}
-
-export async function openBrowser(browser) {
-  const { executable, page } = browser;
-  if (process.platform === "darwin" && (!executable || executable.endsWith(".app"))) {
-    const app = executable || browser.name;
-    return await launch("/usr/bin/open", ["-a", app, page], true)
-      || (browser.id === "zen" && await launch("/usr/bin/open", ["-a", "Zen", page], true));
-  }
-  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
-  if (browser.desktop && await launch("gtk-launch", [browser.desktop, page], true)) return true;
-  const args = process.platform === "win32" && browser.family === "chromium" ? ["--new-window", page] : [page];
-  if (executable) return await launch(executable, args);
-  if (process.platform === "win32") {
-    const { LOCALAPPDATA, ProgramFiles } = process.env;
-    const roots = [LOCALAPPDATA, LOCALAPPDATA && path.join(LOCALAPPDATA, "Programs"), ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean);
-    for (const root of roots) {
-      for (const relative of browser.windows) {
-        if (await launch(path.join(root, relative), args)) return true;
-      }
-    }
-  }
-  for (const command of browser.commands) {
-    if (await launch(command, args)) return true;
-  }
-  return false;
 }

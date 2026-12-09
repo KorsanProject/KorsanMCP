@@ -36,12 +36,12 @@ Options:
                       Defaults to the checkout this script lives in, then the
                       GitHub archive of KORSAN_REPO/KORSAN_REF.
   --client NAME       Print the configuration for this MCP client after installation.
-  --quick             Configure the selected client and open extension setup when needed.
+  --quick             Configure the client and set up the extension in the open browser.
   --browser NAME      Browser profile or family (default: auto).
   --browser-path FILE Absolute application path for a nonstandard install.
   --configure-client  Write the selected MCP client configuration.
   --open-extension-setup
-                      Open the browser's extension page and show the path to load.
+                      Show the extension setup for the open browser.
   -h, --help          Show this help.
 
 Environment:
@@ -244,7 +244,7 @@ if [ "$OPEN_EXTENSION_SETUP" -eq 1 ]; then
   node "$SERVER" setup extension --open "$@" || :
 else
   say "  Chromium extension: $EXT_DIR"
-  say "Use the launcher with setup extension --open to prepare your browser."
+  say "Use the launcher with setup extension --install to load it in your open browser."
 fi
 if [ "$CONFIGURE_CLIENT" -eq 1 ]; then
   node "$SERVER" setup "$CLIENT" --write

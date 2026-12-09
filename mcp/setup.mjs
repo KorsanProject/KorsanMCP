@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
 import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
-import { BROWSERS, EXTENSION_DIR as EXTENSION, extensionPlan, openBrowser, selectBrowser } from "./lib/browser-setup.mjs";
+import { BROWSERS, EXTENSION_DIR as EXTENSION, extensionPlan, runBrowserSetup, selectBrowser } from "./lib/browser-setup.mjs";
 
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url));
 const SERVER_NAME = "korsan";
@@ -208,8 +208,10 @@ function parseBrowserOptions(args, allowMode = false) {
   const options = { browser: "auto" };
   for (let i = 0; i < args.length; i += 1) {
     const flag = args[i];
-    if (allowMode && !options.mode && ["--open", "--json"].includes(flag)) {
+    if (allowMode && !options.mode && ["--install", "--open", "--json"].includes(flag)) {
       options.mode = flag;
+    } else if (allowMode && flag === "--current") {
+      options.current = true;
     } else if (flag === "--browser" || flag === "--browser-path") {
       const value = args[i + 1];
       if (!value || value.startsWith("--")) throw new Error(flag + " needs a value.");
@@ -223,21 +225,42 @@ function parseBrowserOptions(args, allowMode = false) {
 }
 
 async function extensionSetup(option, browser) {
+  if (!browser) {
+    console.error("Browser setup pending. Bring the browser you want to use to the foreground, then run setup extension --install from its desktop session.");
+    return 1;
+  }
   const plan = await extensionPlan(browser);
   if (option === "--json") {
     console.log(JSON.stringify(plan, null, 2));
     return 0;
   }
-  const action = plan.temporary ? "Load Temporary Add-on" : "Developer mode → Load unpacked";
-  console.log(browser.name + " · " + plan.page + " → " + action);
-  console.log("Select: " + plan.select);
-  console.log("Use Reload if " + plan.name + " is already loaded from this path.");
-  if (plan.temporary) console.log("Load the temporary add-on again after restarting the browser.");
-  if (option === "--open" && !(await openBrowser(browser))) {
-    console.error("Open " + plan.page + " in " + browser.name + ", or pass its application path with --browser-path.");
-    return 1;
+  if (option === "--install" || option === "--open") {
+    const { status, action } = await runBrowserSetup(browser, plan, option.slice(2));
+    if (status === "loaded") {
+      console.log(plan.name + " loaded in " + browser.name + ".");
+      if (plan.temporary) console.log("Run setup extension --install again after restarting " + browser.name + ".");
+      return 0;
+    }
+    printBrowserAction(browser, plan, action, status === "needs-input");
+    return status === "opened" ? 0 : 1;
   }
+  printBrowserAction(browser, plan, "page");
   return 0;
+}
+
+function printBrowserAction(browser, plan, action, pending = false) {
+  const load = plan.temporary ? "Load Temporary Add-on" : "Load unpacked";
+  const location = (pending ? "Browser setup pending. " : "") + "In the open " + browser.name + " window";
+  const choose = "select " + plan.select;
+  const developer = plan.temporary ? "" : "enable Developer mode, then ";
+  const open = action === "page" ? "open " + plan.page + ", then " : "";
+  if (action === "verify") {
+    console.log(location + ", check that " + plan.name + " appears on " + plan.page + ". If it is missing, use " + load + " and " + choose + ".");
+  } else if (action === "select") {
+    console.log(location + ", " + choose + " in the file chooser.");
+  } else {
+    console.log(location + ", " + open + (action === "load" ? "" : developer) + "click " + load + " and " + choose + ".");
+  }
 }
 
 async function doctor(json) {
@@ -269,7 +292,7 @@ async function doctor(json) {
     return 1;
   }
   if (!health.extension) {
-    console.error("Bridge running. Use setup extension --open to load Korsan MCP Bridge in your browser.");
+    console.error("Bridge running. Use setup extension --install to load Korsan MCP Bridge in your open browser.");
     return 1;
   }
   console.log("Bridge running and browser extension connected at " + HOST + ":" + PORT);
@@ -283,17 +306,12 @@ function printConfigResult(result) {
 
 async function quickSetup(name, options) {
   const client = getClient(name);
-  const browser = await selectBrowser(options.browser, options.executable);
+  const browser = await selectBrowser(options.browser, options.executable, true);
   const result = await writeClientConfig(name);
   printConfigResult(result);
+  const browserResult = await extensionSetup("--install", browser);
+  if (browserResult !== 0) return 0;
   const health = await readBridgeHealth();
-  const sameFamily = !health?.extensionFamily || health.extensionFamily === browser.family;
-  const sameVersion = health?.extensionVersion === VERSION;
-  if (options.browser === "auto" && health?.extension && sameFamily && sameVersion) {
-    console.log("Browser extension connected.");
-  } else {
-    await extensionSetup("--open", browser);
-  }
   if (result.changed || health?.serverVersion !== VERSION) {
     console.log("Start a fresh " + client.label + " session and run korsan_status to verify.");
   } else {
@@ -311,14 +329,15 @@ export async function runSetup(args) {
         "       korsan-mcp setup CLIENT",
         "       korsan-mcp setup CLIENT --write [FILE]",
         "       korsan-mcp setup quick CLIENT [--browser NAME] [--browser-path FILE]",
-        "       korsan-mcp setup extension [--open | --json] [--browser NAME] [--browser-path FILE]",
+        "       korsan-mcp setup extension [--install | --open | --json] [--current] [--browser NAME] [--browser-path FILE]",
         "       korsan-mcp setup extension --list",
         "       korsan-mcp setup instructions",
         "       korsan-mcp setup doctor [--json]",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
-        "Use setup quick to configure the client and open extension setup when needed.",
-        "Use setup extension to prepare the Chromium or Firefox build and open your browser's extension page.",
+        "Use setup quick to configure the client and set up the extension in the open browser.",
+        "Use setup extension --install to load only the extension in the open browser.",
+        "Use setup extension --json --current to get its browser page and selection path.",
         "Use setup instructions to print a Markdown block for your client's instruction file.",
         "Chromium extension folder: " + EXTENSION,
       ].join("\n"));
@@ -337,7 +356,8 @@ export async function runSetup(args) {
         return 0;
       }
       const options = parseBrowserOptions(args.slice(1), true);
-      return await extensionSetup(options.mode, await selectBrowser(options.browser, options.executable));
+      const openOnly = options.current || ["--install", "--open"].includes(options.mode);
+      return await extensionSetup(options.mode, await selectBrowser(options.browser, options.executable, openOnly));
     }
     if (name === "doctor" && args.length <= 2 && [undefined, "--json"].includes(option)) {
       return await doctor(option === "--json");

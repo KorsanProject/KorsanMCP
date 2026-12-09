@@ -1,0 +1,237 @@
+param(
+    [ValidateSet("list", "open", "install")][string]$Mode,
+    [long]$Window,
+    [int]$BrowserProcess,
+    [string]$Page,
+    [string]$Selection,
+    [string]$ExtensionName,
+    [ValidateSet("chromium", "firefox")][string]$Family = "chromium"
+)
+
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class KorsanWindows {
+    [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr window);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+}
+'@
+
+function Get-WindowHandles {
+    $handle = [KorsanWindows]::GetTopWindow([IntPtr]::Zero)
+    for ($index = 0; $index -lt 192 -and $handle -ne [IntPtr]::Zero; $index++) {
+        if ([KorsanWindows]::IsWindowVisible($handle)) { $handle }
+        $handle = [KorsanWindows]::GetWindow($handle, 2)
+    }
+}
+
+function Get-WindowProcessId([IntPtr]$Handle) {
+    [uint32]$windowProcessId = 0
+    [void][KorsanWindows]::GetWindowThreadProcessId($Handle, [ref]$windowProcessId)
+    return $windowProcessId
+}
+
+if ($Mode -eq "list") {
+    $front = [KorsanWindows]::GetForegroundWindow()
+    $applications = @{}
+    $windows = @(foreach ($handle in Get-WindowHandles) {
+        if ([KorsanWindows]::GetWindow($handle, 4) -ne [IntPtr]::Zero -or ![KorsanWindows]::GetWindowTextLength($handle)) { continue }
+        $cloaked = 0
+        if ([KorsanWindows]::DwmGetWindowAttribute($handle, 14, [ref]$cloaked, 4) -eq 0 -and $cloaked) { continue }
+        $id = Get-WindowProcessId $handle
+        if (!$id) { continue }
+        if (!$applications.ContainsKey($id)) {
+            $application = Get-Process -Id $id -ErrorAction SilentlyContinue
+            if (!$application -or !$application.Path) { continue }
+            $executable = $application.Path
+            $name = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($executable).ProductName } catch { "" }
+            $applications[$id] = @{ executable = $executable; product = $name }
+        }
+        $browser = $applications[$id]
+        [pscustomobject]@{
+            window = $handle.ToInt64().ToString()
+            pid = $id
+            executable = $browser.executable
+            product = $browser.product
+            foreground = ($handle -eq $front)
+        }
+    })
+    ConvertTo-Json -InputObject $windows -Compress
+    exit 0
+}
+
+function Finish([string]$Status, [string]$Action) {
+    @{ status = $Status; action = $Action } | ConvertTo-Json -Compress
+    exit 0
+}
+
+if (!$Window -or !$BrowserProcess -or !$ExtensionName -or
+    $Page -notmatch '^(?!(?:https?|ftp|file)://)(?:about:debugging#/runtime/this-firefox|opera:extensions|[a-z]+://(?:my)?extensions/?)$') {
+    Finish "needs-input" "page"
+}
+if ($Mode -eq "install") {
+    $pathType = if ($Family -eq "firefox") { "Leaf" } else { "Container" }
+    if (!(Test-Path -LiteralPath $Selection -PathType $pathType)) { Finish "needs-input" "select" }
+}
+
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+$target = [IntPtr]$Window
+$tree = [Windows.Automation.TreeScope]::Descendants
+$stage = "page"
+
+function Find-Control($Root, [string[]]$Ids, [string[]]$Names) {
+    foreach ($id in $Ids) {
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+        $element = $Root.FindFirst($tree, $condition)
+        if ($element -and !$element.Current.IsOffscreen -and $element.Current.IsEnabled) { return $element }
+    }
+    foreach ($name in $Names) {
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name, [Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+        $element = $Root.FindFirst($tree, $condition)
+        if ($element -and !$element.Current.IsOffscreen -and $element.Current.IsEnabled) { return $element }
+    }
+}
+
+function Wait-For([scriptblock]$Check, [int]$Milliseconds) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $value = & $Check
+            if ($value) { return $value }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # Browser navigation can replace accessibility elements while the page loads.
+        }
+        Start-Sleep -Milliseconds 150
+    } while ($watch.ElapsedMilliseconds -lt $Milliseconds)
+}
+
+function Send-BrowserKeys([string]$Keys) {
+    if ([KorsanWindows]::GetForegroundWindow() -ne $target -or
+        (Get-WindowProcessId $target) -ne $BrowserProcess) { Finish "needs-input" $stage }
+    [Windows.Forms.SendKeys]::SendWait($Keys)
+}
+
+function Get-AddressValue {
+    $element = [Windows.Automation.AutomationElement]::FocusedElement
+    if (!$element -or $element.Current.ProcessId -ne $BrowserProcess -or
+        $element.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) { return }
+    $names = @("Address and search bar", "Address and Search", "Search or enter address", "Search with Brave Search or enter address",
+        [regex]::Unescape('Adres ve arama \u00e7ubu\u011fu'), "Adres ve arama", [regex]::Unescape('Arama yap\u0131n veya adres yaz\u0131n'),
+        [regex]::Unescape('Arama yap\u0131n veya adres girin'))
+    if ($element.Current.AutomationId -notin @("addressEditBox", "urlbar-input", "omnibox") -and
+        $element.Current.ClassName -notlike "Omnibox*" -and $element.Current.Name -notin $names -and
+        $element.Current.Name -notmatch '^Search with .+ or enter address$') { return }
+    $value = $null
+    if ($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { return $value }
+}
+
+try {
+    if ((Get-WindowProcessId $target) -ne $BrowserProcess) { Finish "needs-input" $stage }
+    if ([KorsanWindows]::IsIconic($target)) { [void][KorsanWindows]::ShowWindowAsync($target, 9) }
+    [void][KorsanWindows]::SetForegroundWindow($target)
+    if (!(Wait-For { [KorsanWindows]::GetForegroundWindow() -eq $target } 750)) { Finish "needs-input" $stage }
+    Send-BrowserKeys "^t"
+    Send-BrowserKeys "^l"
+    $addressValue = Wait-For { Get-AddressValue } 800
+    if (!$addressValue) { Finish "needs-input" $stage }
+    $addressValue.SetValue($Page)
+    Send-BrowserKeys "{ENTER}"
+    $ready = Wait-For {
+        $current = $addressValue.Current.Value
+        if ($Family -eq "firefox") { return $current -match '^about:debugging#?/runtime/this-firefox/?$' }
+        return $current -match '^(?!(?:https?|ftp|file)://)(?:[a-z][a-z0-9+.-]*://(?:my)?extensions/?|opera:extensions)$'
+    } 2500
+    if (!$ready) { Finish "needs-input" $stage }
+    if ($Mode -eq "open") {
+        if ($Family -eq "chromium") { Finish "opened" "developer" }
+        Finish "opened" "load"
+    }
+
+    $root = [Windows.Automation.AutomationElement]::FromHandle($target)
+    $stage = "load"
+    if ($Family -eq "chromium") {
+        $loadNames = @("Load unpacked", "Load unpacked extension", [regex]::Unescape('Paketlenmemi\u015f \u00f6\u011fe y\u00fckle'),
+            [regex]::Unescape('Paketlenmemi\u015f uzant\u0131 y\u00fckle'), [regex]::Unescape('\u52a0\u8f7d\u5df2\u89e3\u538b\u7684\u6269\u5c55\u7a0b\u5e8f'))
+        $loadIds = @("loadUnpacked", "loadUnpackedButton")
+        if (!(Wait-For { Find-Control $root $loadIds $loadNames } 1000)) {
+            $developer = Find-Control $root @("devMode", "developerMode") @("Developer mode", [regex]::Unescape('Geli\u015ftirici modu'),
+                [regex]::Unescape('\u5f00\u53d1\u8005\u6a21\u5f0f'))
+            $toggle = $null
+            $click = $null
+            $stage = "developer"
+            if (!$developer) { Finish "needs-input" $stage }
+            if ($developer.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                if ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) { $toggle.Toggle() }
+            } elseif ($developer.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$click)) {
+                $click.Invoke()
+            } else {
+                Finish "needs-input" $stage
+            }
+            $stage = "load"
+        }
+    } else {
+        $loadIds = @("temporary-extension-install-button", "load-addon-from-file")
+        $loadNames = @(
+            "Load Temporary Add-on",
+            [regex]::Unescape('Load Temporary Add-on\u2026'),
+            [regex]::Unescape('Ge\u00e7ici eklenti y\u00fckle\u2026'),
+            [regex]::Unescape('Ge\u00e7ici eklenti y\u00fckle')
+        )
+    }
+    $load = Wait-For { Find-Control $root $loadIds $loadNames } 2800
+    $invoke = $null
+    if (!$load -or [KorsanWindows]::GetForegroundWindow() -ne $target -or
+        !$load.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+        Finish "needs-input" $stage
+    }
+    $existingDialogs = @(Get-WindowHandles)
+    $invoke.Invoke()
+    $dialogHandle = Wait-For {
+        foreach ($handle in Get-WindowHandles) {
+            if ($existingDialogs -contains $handle -or [KorsanWindows]::GetAncestor($handle, 3) -ne $target) { continue }
+            $candidate = [Windows.Automation.AutomationElement]::FromHandle($handle)
+            if ($candidate.Current.ClassName -eq "#32770") { return $handle }
+        }
+    } 2500
+    if (!$dialogHandle) { Finish "needs-input" $stage }
+
+    $stage = "select"
+    $dialog = [Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
+    $field = Find-Control $dialog @("1148", "41477", "FileNameControlHost") @()
+    if ($field -and $field.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
+        $editCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+        $field = $field.FindFirst($tree, $editCondition)
+    }
+    $confirm = Find-Control $dialog @("1") @("Select Folder", "Open", [regex]::Unescape('Klas\u00f6r Se\u00e7'), [regex]::Unescape('A\u00e7'))
+    $fileValue = $null
+    $submit = $null
+    if (!$field -or !$confirm -or $confirm.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+        !$field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$fileValue) -or
+        !$confirm.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$submit)) {
+        Finish "needs-input" $stage
+    }
+    $fileValue.SetValue($Selection)
+    $submit.Invoke()
+    if (!(Wait-For { ![KorsanWindows]::IsWindowVisible($dialogHandle) } 2200)) { Finish "needs-input" $stage }
+    $stage = "verify"
+    if (Wait-For { Find-Control $root @() @($ExtensionName) } 2300) {
+        $errorNames = @("Failed to load extension", [regex]::Unescape('\u00d6\u011fe y\u00fcklenemedi'),
+            [regex]::Unescape('Eklenti y\u00fcklenemedi'))
+        if (!(Find-Control $root @("load-error-dialog", "temporary-extension-install-error") $errorNames)) { Finish "loaded" "" }
+    }
+    Finish "needs-input" $stage
+} catch {
+    Finish "needs-input" $stage
+}

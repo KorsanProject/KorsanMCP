@@ -12,7 +12,7 @@
 ## Requirements
 
 - Node 20+ (`node -v`)
-- Chrome signed in to: claude.ai, qwen.com, hark.com/chat, google.com
+- A compatible Chromium-based or Firefox-based desktop browser signed in to claude.ai, qwen.com, hark.com/chat, or google.com
 
 ## Install
 
@@ -35,9 +35,9 @@ sh scripts/install.sh
 # Windows: powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-The installer prints the launcher and Chrome extension paths. Pass `--client cursor` on Linux or macOS, or `-Client cursor` in PowerShell, to print a client configuration during installation.
+The installer prints the launcher and extension paths. Pass `--client cursor` on Linux or macOS, or `-Client cursor` in PowerShell, to print a client configuration during installation.
 
-From a checkout, configure Cursor and prepare the default browser with one command.
+From a checkout, configure Cursor and set up the extension in your open browser with one command.
 
 ```sh
 sh scripts/install.sh --client cursor --quick
@@ -47,7 +47,7 @@ sh scripts/install.sh --client cursor --quick
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -Quick
 ```
 
-Use `-Browser NAME` on Windows or `--browser NAME` on macOS and Linux to select another browser. The quick installer writes the client configuration and prints the exact folder or manifest to select. [Quick setup from GitHub](../INSTALL.md)
+Use `-Browser NAME` on Windows or `--browser NAME` on macOS and Linux to choose among open browsers. [Quick setup from GitHub](../INSTALL.md)
 
 From a checkout you can also install the launcher with `npm install -g .`. Run `korsan-mcp setup --help` to see the bundled extension path.
 
@@ -87,14 +87,16 @@ ChatGPT web connects custom MCP servers over HTTP or SSE. KorsanMCP's setup prof
 
 ## Load the extension
 
-Use the path printed by the installer or run `korsan-mcp setup extension --open`. You can select any recognized browser with `--browser NAME`. Run `korsan-mcp setup extension --list` to see the profiles.
+Run `korsan-mcp setup extension --install` with your browser open. This runs only the browser step. When several browsers are open, setup prefers the foreground browser, then the topmost compatible window. `--browser NAME` selects among open windows. `korsan-mcp setup extension --list` shows the built-in profiles.
+
+Windows uses UI Automation in the selected window. If automation needs help, setup prints the browser action and the path for the chooser. On macOS and Linux use the open browser's desktop controls. Native Wayland sessions may require the agent or user to identify the browser directly.
 
 | Family | Examples | Select in the browser |
 |---|---|---|
-| Chromium-based | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite | The printed folder via **Developer mode → Load unpacked** |
-| Firefox-based | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon | The printed `manifest.json` via **Load Temporary Add-on** |
+| Chromium-based | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite, Comet, Ecosia, BrowserOS, Catsxp, Ulaa, Wavebox | The printed folder via **Developer mode → Load unpacked** |
+| Firefox-based | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon, Glide, r3dfox, Mercury | The printed `manifest.json` via **Load Temporary Add-on** |
 
-For a compatible browser outside the list, use `--browser chromium` or `--browser firefox` with `--browser-path` and its absolute application path. Extension support depends on the desktop build's WebExtensions APIs. [Desktop browser families](https://wiki.archlinux.org/title/Web_browsers)
+Setup also checks the engine of unlisted running browsers. For an explicit override, use `--browser chromium` or `--browser firefox` with `--browser-path` and the open browser's absolute executable path. Extension support depends on the desktop build's WebExtensions APIs and local loading controls. [Desktop browser catalog](https://browserwall.org/wall) · [ArchWiki browser list](https://wiki.archlinux.org/title/Web_browsers)
 
 The `chrome` and `firefox` ZIPs in Releases contain the builds for their respective browser families. Keep the MCP server on the same computer. [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases)
 

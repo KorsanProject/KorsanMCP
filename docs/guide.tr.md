@@ -12,7 +12,7 @@
 ## Gereksinimler
 
 - Node 20+ (`node -v`)
-- Chrome'da şu sitelere giriş: claude.ai, qwen.com, hark.com/chat, google.com
+- Chromium veya Firefox tabanlı uyumlu bir masaüstü tarayıcısında claude.ai, qwen.com, hark.com/chat ya da google.com oturumu
 
 ## Kurulum
 
@@ -28,9 +28,9 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1 | iex
 ```
 
-Kurucu, başlatıcı ile Chrome eklentisinin yollarını gösterir. Kurulum sırasında istemci ayarını almak için Linux veya macOS'ta `--client cursor`, PowerShell'de `-Client cursor` kullanabilirsin.
+Kurucu, başlatıcı ve eklenti yollarını gösterir. Kurulum sırasında istemci ayarını almak için Linux veya macOS'ta `--client cursor`, PowerShell'de `-Client cursor` kullanabilirsin.
 
-Cursor ayarını eklemek ve varsayılan tarayıcıya uygun eklentiyi hazırlamak için repo klasöründe işletim sistemine uygun komutu çalıştır.
+Cursor ayarını eklemek ve eklentiyi açık tarayıcına kurmak için repo klasöründe işletim sistemine uygun komutu çalıştır.
 
 ```sh
 sh scripts/install.sh --client cursor --quick
@@ -40,7 +40,7 @@ sh scripts/install.sh --client cursor --quick
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -Quick
 ```
 
-Windows'ta `-Browser AD`, macOS ve Linux'ta `--browser AD` ile başka bir tarayıcı seçebilirsin. Kurucu istemci ayarını yazar ve tarayıcıda seçilecek yolu gösterir.
+Windows'ta `-Browser AD`, macOS ve Linux'ta `--browser AD` ile açık tarayıcılar arasından seçim yapabilirsin.
 
 Depo kopyasından `npm install -g .` ile de kurabilirsin. Paketle gelen eklentinin yolu `korsan-mcp setup --help` çıktısında yer alır.
 
@@ -80,14 +80,16 @@ ChatGPT web, özel MCP sunucularına HTTP veya SSE üzerinden bağlanır. Korsan
 
 ## Eklentiyi yükle
 
-Kurucunun gösterdiği yolu kullan veya `korsan-mcp setup extension --open` komutunu çalıştır. `--browser AD` ile tarayıcı seçebilirsin. Tüm hazır profilleri `korsan-mcp setup extension --list` gösterir.
+Tarayıcın açıkken `korsan-mcp setup extension --install` komutunu çalıştır. Bu komut yalnızca eklentiyi yükler. Birkaç tarayıcı açıksa ön plandaki tarayıcı, ardından en üstteki uyumlu pencere seçilir. `--browser AD` ile açık pencereler arasından seçim yapabilirsin. Hazır profilleri `korsan-mcp setup extension --list` gösterir.
+
+Windows, seçilen pencerede erişilebilirlik kontrollerini kullanarak kurulumu yapar. Otomasyon yardıma ihtiyaç duyarsa tarayıcıdaki işlemi ve dosya seçicisinde kullanılacak yolu gösterir. macOS ve Linux'ta açık pencerenin masaüstü kontrollerini kullan. Yerel Wayland oturumlarında tarayıcıyı doğrudan masaüstünden belirlemek gerekebilir.
 
 | Aile | Örnekler | Tarayıcıda seçilecek öğe |
 |---|---|---|
-| Chromium tabanlı | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite | **Geliştirici modu → Paketlenmemiş öğe yükle** ile gösterilen klasör |
-| Firefox tabanlı | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon | **Load Temporary Add-on** ile gösterilen `manifest.json` |
+| Chromium tabanlı | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite, Comet, Ecosia, BrowserOS, Catsxp, Ulaa, Wavebox | **Geliştirici modu → Paketlenmemiş öğe yükle** ile gösterilen klasör |
+| Firefox tabanlı | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon, Glide, r3dfox, Mercury | **Load Temporary Add-on** ile gösterilen `manifest.json` |
 
-Listede olmayan uyumlu tarayıcılar için `--browser chromium` veya `--browser firefox` ile aileyi ve `--browser-path` ile uygulamanın tam yolunu ver. Kullanılan masaüstü sürümünün WebExtensions desteği gerekir. [Masaüstü tarayıcı aileleri](https://wiki.archlinux.org/title/Web_browsers)
+Kurucu, listede olmayan açık tarayıcıların motorunu da denetler. Elle seçim için `--browser chromium` veya `--browser firefox` ile aileyi ve `--browser-path` ile açık tarayıcının tam çalıştırılabilir dosya yolunu ver. Uyum, masaüstü sürümünün WebExtensions API'lerine ve yerel eklenti yükleme desteğine bağlıdır. [Masaüstü tarayıcı kataloğu](https://browserwall.org/wall) · [ArchWiki tarayıcı listesi](https://wiki.archlinux.org/title/Web_browsers)
 
 Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekrar yükle. Releases sayfasındaki `chrome` ve `firefox` ZIP'leri ilgili ailelerin paketlerini içerir. [Mozilla eklenti rehberi](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/) · [Eklentileri indir](https://github.com/KorsanProject/KorsanMCP/releases)
 

@@ -52,7 +52,7 @@ export const FALLBACK_CODES = new Set(["quota", "model_limit", "risk", "auth", "
 export const NO_FALLBACK_CODES = new Set(["no_extension", "bridge", "protocol", "files", "attachments", "extension", "extension_outdated", "code"]);
 
 export const HINTS = {
-  no_extension: "Run korsan-mcp setup extension --open and load Korsan MCP Bridge from the printed path. Keep the browser open and signed in.",
+  no_extension: "Run korsan-mcp setup extension --install in the same desktop session as your open browser. Keep the browser open and signed in.",
   auth: "Open the provider site in the browser that runs Korsan MCP Bridge and sign in directly (claude.ai, chat.qwen.ai / www.qwen.com, hark.com/chat, or google.com).",
   risk: "The provider raised a browser/captcha check. Call korsan_unblock with the same provider so an already-open tab refreshes, pass the check there, then retry. No tab is ever opened for you.",
   model_limit: "The requested model is not available on the signed-in account. Call korsan_models to list what the account can use.",
@@ -64,6 +64,6 @@ export const HINTS = {
   stopped: "The request was stopped with korsan_stop.",
   upstream: "The provider returned an unexpected answer. Retry once. If it repeats, open the provider site in your signed-in browser and check it still works.",
   bridge: "The local KorsanMCP bridge could not be reached. Restart the MCP server (or the daemon) and reload the extension.",
-  extension: "The bridge could not talk to the extension. Run korsan-mcp setup extension --open and reload Korsan MCP Bridge.",
-  extension_outdated: "The extension build is older than the MCP server. Run korsan-mcp setup extension --open and reload Korsan MCP Bridge.",
+  extension: "The bridge could not talk to the extension. Run korsan-mcp setup extension --install in the same desktop session as your open browser.",
+  extension_outdated: "The extension build is older than the MCP server. Run korsan-mcp setup extension --install to load the bundled extension again.",
 };

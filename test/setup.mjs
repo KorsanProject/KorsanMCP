@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import childProcess from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { EXTENSION_DIR, extensionPlan, selectBrowser } from "../mcp/lib/browser-setup.mjs";
+import { BROWSERS, EXTENSION_DIR, extensionPlan, pickOpenBrowser, selectBrowser } from "../mcp/lib/browser-setup.mjs";
 import { renderClient, runSetup, writeClientConfig } from "../mcp/setup.mjs";
 
 const server = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
@@ -87,6 +89,86 @@ test("setup uses the extension family for named browsers and custom executables"
   }
   assert.equal(plans[2].page, "helium://extensions/");
   assert.equal(custom.executable, executable);
+});
+
+test("setup selects the foreground browser and recognizes branded forks", async (context) => {
+  const root = path.dirname(await configFile(context));
+  const zen = { executable: path.join(root, "Zen Browser", "zen.exe"), product: "Zen Browser", pid: 7, window: "71" };
+  const chrome = { executable: path.join(root, "Google", "Chrome", "Application", "chrome.exe"), product: "Google Chrome", pid: 8, window: "81", foreground: true };
+  const helium = { executable: path.join(root, "imput", "Helium", "Application", "chrome.exe"), product: "Chromium", pid: 9, window: "91" };
+  const secure = { executable: path.join(root, "360se.exe"), product: "360\u5b89\u5168\u6d4f\u89c8\u5668", pid: 10, window: "101" };
+  assert.equal((await pickOpenBrowser([zen, chrome])).id, "chrome");
+  assert.equal((await pickOpenBrowser([chrome, zen], BROWSERS.get("zen"))).window, "71");
+  assert.equal((await pickOpenBrowser([zen, helium], BROWSERS.get("chromium"))).id, "helium");
+  assert.equal((await pickOpenBrowser([secure])).page, "se://extensions/");
+  assert.equal(await pickOpenBrowser([chrome], BROWSERS.get("firefox")), null);
+  assert.equal(await pickOpenBrowser([]), null);
+  for (const id of ["comet", "browseros", "catsxp", "ecosia", "ulaa", "wavebox", "samsung", "ghost-browser", "360-extreme"]) assert.equal(BROWSERS.get(id).family, "chromium");
+  for (const id of ["glide", "r3dfox", "mercury"]) assert.equal(BROWSERS.get(id).family, "firefox");
+});
+
+test("setup detects an unlisted Gecko fork and accepts an explicit executable for an open window", async (context) => {
+  const root = path.dirname(await configFile(context));
+  const executable = path.join(root, "quiet-browser.exe");
+  const window = { executable, product: "Quiet Browser", pid: 1, window: "11" };
+  await writeFile(path.join(root, "libxul.so"), "");
+  assert.equal((await pickOpenBrowser([window])).family, "firefox");
+  assert.equal((await pickOpenBrowser([window], BROWSERS.get("firefox"), executable)).name, "Quiet Browser");
+  assert.equal(await pickOpenBrowser([window], BROWSERS.get("firefox"), path.join(root, "closed-browser.exe")), null);
+  assert.equal(await pickOpenBrowser([{ ...window, product: "Thunderbird" }]), null);
+});
+
+test("extension-only setup targets the open window and reports a pending chooser", { skip: process.platform !== "win32" }, async (context) => {
+  const root = path.dirname(await configFile(context));
+  const configDir = path.join(root, "opencode");
+  const config = path.join(configDir, "opencode.json");
+  await mkdir(configDir);
+  const original = '{"mcp":{"servers":{}}}\n';
+  await writeFile(config, original);
+  const log = context.mock.method(console, "log", () => {});
+  const error = context.mock.method(console, "error", () => {});
+  const previousConfigHome = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = root;
+  let setup;
+  try { setup = await import("../mcp/setup.mjs?test-browser-install"); }
+  finally {
+    if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previousConfigHome;
+  }
+
+  let windows = [{ executable: path.join(root, "chrome.exe"), product: "Google Chrome", window: "12", pid: 34, foreground: true }];
+  let status = { status: "loaded", action: "" };
+  let blocked = false;
+  const exec = context.mock.method(childProcess, "execFile", (command, args, options, callback) => {
+    if (blocked) throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
+    const response = args.includes("list") ? windows : status;
+    queueMicrotask(() => callback(null, JSON.stringify(response), ""));
+  });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  assert.equal(await setup.runSetup(["extension", "--install"]), 0);
+  const calls = exec.mock.calls.map((call) => call.arguments.slice(0, 2));
+  const [[finder, finderArgs], [helper, helperArgs]] = calls;
+  assert.equal(calls.length, 2);
+  assert.equal(finder, "powershell.exe");
+  assert.deepEqual(finderArgs.slice(-2), ["-Mode", "list"]);
+  assert.equal(helper, finder);
+  assert.deepEqual(helperArgs.slice(-14), ["-Mode", "install", "-Window", "12", "-BrowserProcess", "34", "-Page", "chrome://extensions/", "-Selection", EXTENSION_DIR, "-Family", "chromium", "-ExtensionName", "Korsan MCP Bridge"]);
+
+  status = { status: "needs-input", action: "select" };
+  assert.equal(await setup.runSetup(["extension", "--install"]), 1);
+  assert.equal(log.mock.calls.at(-1).arguments[0], "Browser setup pending. In the open Google Chrome window, select " + EXTENSION_DIR + " in the file chooser.");
+  windows = [];
+  assert.equal(await setup.runSetup(["extension", "--install"]), 1);
+  assert.match(error.mock.calls.at(-1).arguments[0], /Browser setup pending/);
+  assert.equal(exec.mock.callCount(), 5);
+  assert.equal(await readFile(config, "utf8"), original);
+  blocked = true;
+  assert.equal(await setup.runSetup(["quick", "opencode"]), 0);
+  assert.match(error.mock.calls.at(-1).arguments[0], /Browser setup pending/);
+  const updated = JSON.parse(await readFile(config, "utf8"));
+  assert.deepEqual(updated.mcp.servers.korsan.command, [process.execPath, server]);
 });
 
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {

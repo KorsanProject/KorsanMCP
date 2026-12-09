@@ -53,21 +53,6 @@ $browserArgs = @()
 if ($Browser) { $browserArgs += @("--browser", $Browser) }
 if ($BrowserPath) { $browserArgs += @("--browser-path", $BrowserPath) }
 
-function Open-BrowserExtensionSetup([string]$ServerPath) {
-    $planJson = & node $ServerPath setup extension --json @browserArgs
-    if ($LASTEXITCODE -eq 0) {
-        try {
-            $plan = $planJson | ConvertFrom-Json
-            $selection = if ($plan.select) { $plan.select } else { $plan.directory }
-            Set-Clipboard -Value $selection -ErrorAction Stop
-            Write-Host "Extension path copied to the clipboard."
-        } catch {
-            Write-Warning "Clipboard unavailable. Use the extension path below."
-        }
-    }
-    & node $ServerPath setup extension --open @browserArgs
-}
-
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) { Fail "Node.js 20+ is required: https://nodejs.org/" }
 $nodeMajor = & node -p "process.versions.node.split('.')[0]"
@@ -220,10 +205,10 @@ try {
         return
     }
     if ($OpenExtensionSetup) {
-        Open-BrowserExtensionSetup -ServerPath $serverPath
+        & node $serverPath setup extension --open @browserArgs
     } else {
         Write-Host "  Chromium extension: $extensionPath"
-        Write-Host "Use the launcher with setup extension --open to prepare your browser."
+        Write-Host "Use the launcher with setup extension --install to load it in your open browser."
     }
     if ($ConfigureClient) {
         & node $serverPath setup $Client --write

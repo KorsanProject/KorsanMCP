@@ -131,7 +131,7 @@ export class Bridge {
   async call(provider, op, args, { timeoutMs = 60000 } = {}) {
     if (this.role === "follower") return this._forward(provider, op, args, timeoutMs);
     if (!this.extension) {
-      throw fail("Browser extension is not connected. Run setup extension --open and keep the browser open.", "no_extension");
+      throw fail("Browser extension is not connected. Run setup extension --install in the same desktop session as the open browser.", "no_extension");
     }
     return this._rpc(provider, op, args, timeoutMs);
   }
