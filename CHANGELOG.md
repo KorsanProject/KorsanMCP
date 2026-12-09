@@ -7,6 +7,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Changed
+
+- Keep the language, research depth, and HTML setting across Google AI Mode follow-ups.
+- Add numbered references and source titles to web answers, with an option for compact output.
+
+### Fixed
+
+- Preserve answer content following inline source cards and line breaks.
+
 ## [2.1.1] - 2026-12-09
 
 ### Added

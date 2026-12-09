@@ -106,6 +106,16 @@ Firefox ZIP'i için `about:debugging` → This Firefox → Load Temporary Add-on
 | `korsan_unblock` | Captcha/risk sonrası açık sekmeyi tazeler |
 | `korsan_stop` | Süren isteği iptal eder |
 
+### Web araştırması
+
+`korsan_web`, Google AI Mode yanıtındaki bağlantıları numaralandırır ve başlıklarıyla birlikte kaynak listesine ekler. `include_html: false` ile yanıtı, kaynakları ve görselleri içeren daha kısa çıktı alabilirsin.
+
+```json
+{"prompt":"Chrome ve Firefox için belgelenmiş kurulum adımlarını karşılaştır.","deep":true,"hl":"tr","include_html":false}
+```
+
+Dönen `thread_id` ile `korsan_reply` üzerinden devam et. Dil, araştırma derinliği ve HTML ayarı konuşmada korunur. Yeni bir değer gönderdiğinde ayar o konuşma için güncellenir.
+
 ## Yapılandırma
 
 | Değişken | Varsayılan | Açıklama |

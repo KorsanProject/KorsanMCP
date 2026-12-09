@@ -27,6 +27,7 @@ const GOOGLEAI_LENS_CRUPLOAD = `${GOOGLEAI_LENS_ORIGIN}/v1/crupload`;
 const GOOGLEAI_MAX_ATTACHMENTS = 5;
 const GOOGLEAI_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const GOOGLEAI_MAX_ATTACHMENT_TOTAL_BYTES = 50 * 1024 * 1024;
+const GOOGLEAI_LINK = /<a(?=[\s>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>([\s\S]*?)<\/a\s*>/gi;
 
 let googleAiBusy = false;
 let googleAiStopRequested = false;
@@ -71,11 +72,11 @@ function googleAiDecodeHtmlEntities(text) {
     if (Object.prototype.hasOwnProperty.call(named, key)) return named[key];
     if (key.startsWith('#x')) {
       const code = parseInt(key.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
     if (key.startsWith('#')) {
       const code = parseInt(key.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
     return match;
   });
@@ -86,7 +87,7 @@ function googleAiEscapeRegex(text) {
 }
 
 function googleAiHtmlAttr(html, attr) {
-  const re = new RegExp(`${googleAiEscapeRegex(attr)}\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))`, 'i');
+  const re = new RegExp(`(?:^|\\s)${googleAiEscapeRegex(attr)}\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))`, 'i');
   const match = String(html || '').match(re);
   if (!match) return '';
   return googleAiDecodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '').trim();
@@ -121,10 +122,8 @@ function googleAiStripTags(html) {
 
 function googleAiHtmlToText(html) {
   let out = String(html || '');
-  out = out.replace(/<!--[\s\S]*?-->/g, ' ');
-  out = out.replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, ' ');
-  out = out.replace(/<(img|input|br)\b[^>]*>/gi, ' ');
-  out = out.replace(/<br\s*\/?>/gi, '\n');
+  out = out.replace(/<br\b[^>]*>/gi, '\n');
+  out = out.replace(/<(img|input)\b[^>]*>/gi, ' ');
   out = out.replace(/<\/(p|div|section|article|header|footer|tr|li|ul|ol|h[1-6])>/gi, '\n');
   out = out.replace(/<li\b[^>]*>/gi, '\n- ');
   out = out.replace(/<h[1-6]\b[^>]*>/gi, '\n\n');
@@ -152,19 +151,56 @@ function googleAiRemoveUiNoise(text) {
     .trim();
 }
 
-function googleAiCutBeforeUiChrome(html) {
-  let out = String(html || '');
-  out = out.replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, ' ');
-  const cutPatterns = [
-    /<[^>]*aria-label="\s*\d+\s+sites\s*"[\s\S]*$/i,
-    /<[^>]*aria-label='\s*\d+\s+sites\s*'[\s\S]*$/i,
-    /<[^>]*data-type="hovc"[\s\S]*$/i,
-    /<[^>]*class="[^"]*\bN6Axvb\b[^"]*"[\s\S]*$/i,
-    /<[^>]*class="[^"]*\bvIWmYe\b[^"]*"[\s\S]*$/i,
-    /<[^>]*class="[^"]*\bzckduc\b[^"]*"[\s\S]*$/i,
-  ];
-  for (const pattern of cutPatterns) out = out.replace(pattern, ' ');
-  return out;
+function googleAiVisibleMarkup(html) {
+  return String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+}
+
+function googleAiRemoveControls(html) {
+  const tags = /<(\/?)([a-z][\w:-]*)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+  const voidTags = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+  const parts = [];
+  let cursor = 0;
+  let control = null;
+
+  // Source cards can appear between answer paragraphs. Remove a whole card
+  // only after finding its closing tag, including any nested tags of its type.
+  for (const match of html.matchAll(tags)) {
+    const closing = match[1] === '/';
+    const name = match[2].toLowerCase();
+    const attrs = match[3];
+    const selfClosing = voidTags.test(name) || /\/\s*$/.test(attrs);
+    let start = match.index;
+
+    if (control) {
+      if (name !== control.name) continue;
+      if (!closing) {
+        if (!selfClosing) control.depth += 1;
+        continue;
+      }
+      control.depth -= 1;
+      if (control.depth > 0) continue;
+      start = control.start;
+      control = null;
+    } else {
+      if (closing) continue;
+      const isControl = name === 'button'
+        || googleAiHtmlAttr(attrs, 'data-type') === 'hovc'
+        || /^\d+\s+sites?$/i.test(googleAiHtmlAttr(attrs, 'aria-label'))
+        || /(?:^|\s)(?:N6Axvb|vIWmYe|zckduc)(?:\s|$)/.test(googleAiHtmlAttr(attrs, 'class'));
+      if (!isControl) continue;
+      if (!selfClosing) {
+        control = { name, start, depth: 1 };
+        continue;
+      }
+    }
+
+    parts.push(html.slice(cursor, start), ' ');
+    cursor = match.index + match[0].length;
+  }
+  parts.push(html.slice(cursor));
+  return parts.join('');
 }
 
 function googleAiUnwrapGoogleUrl(href, baseUrl = GOOGLEAI_ORIGIN) {
@@ -175,7 +211,8 @@ function googleAiUnwrapGoogleUrl(href, baseUrl = GOOGLEAI_ORIGIN) {
   } catch {
     return '';
   }
-  if (url.hostname.endsWith('google.com') && (url.pathname === '/url' || url.pathname === '/goto')) {
+  if ((url.hostname === 'google.com' || url.hostname.endsWith('.google.com'))
+    && (url.pathname === '/url' || url.pathname === '/goto')) {
     const target = url.searchParams.get('q') || url.searchParams.get('url') || '';
     if (target) {
       try {
@@ -188,20 +225,28 @@ function googleAiUnwrapGoogleUrl(href, baseUrl = GOOGLEAI_ORIGIN) {
   return url.toString();
 }
 
+function googleAiCitationUrl(attrs) {
+  const href = googleAiHtmlAttr(attrs, 'href') || googleAiHtmlAttr(attrs, 'data-href');
+  if (!href || href.startsWith('#')) return '';
+  try {
+    const url = new URL(googleAiUnwrapGoogleUrl(href));
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return '';
+    if (/^(?:www\.)?google\.com$/i.test(url.hostname)
+      && /^\/(?:search|setprefs|accounts|webhp|support|policies|intl|about)(?:\/|$)/i.test(url.pathname)) return '';
+    if (/^(?:accounts|support|policies)\.google\.com$/i.test(url.hostname)) return '';
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
 function googleAiExtractCitations(html) {
   const out = [];
   const seen = new Set();
-  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
-  let match;
-  while ((match = re.exec(String(html || '')))) {
+  for (const match of html.matchAll(GOOGLEAI_LINK)) {
     const attrs = match[1] || '';
-    const rawHref = googleAiHtmlAttr(attrs, 'href') || googleAiHtmlAttr(attrs, 'data-href') || '';
-    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
-    const url = googleAiUnwrapGoogleUrl(rawHref, GOOGLEAI_ORIGIN);
+    const url = googleAiCitationUrl(attrs);
     if (!url || seen.has(url)) continue;
-    // Drop obvious chrome/login/static links; keep source links and /goto links.
-    if (/^https:\/\/(www\.)?google\.com\/(search|setprefs|accounts|webhp|support|policies|intl|about)(\/|$)/i.test(url)) continue;
-    if (/^https:\/\/(accounts|support|policies)\.google\.com\//i.test(url)) continue;
     const title = googleAiStripTags(match[2]) || googleAiHtmlAttr(attrs, 'aria-label') || googleAiHtmlAttr(attrs, 'title') || url;
     seen.add(url);
     out.push({ title, url });
@@ -209,9 +254,13 @@ function googleAiExtractCitations(html) {
   return out;
 }
 
-function googleAiExtractAnswerText(html) {
-  const cleaned = googleAiCutBeforeUiChrome(html);
-  return googleAiRemoveUiNoise(googleAiHtmlToText(cleaned));
+function googleAiExtractAnswerText(html, citations) {
+  const positions = new Map(citations.map(({ url }, index) => [url, index + 1]));
+  const answer = googleAiRemoveControls(html).replace(GOOGLEAI_LINK, (anchor, attrs, label) => {
+    const position = positions.get(googleAiCitationUrl(attrs));
+    return position ? label + ' [' + position + ']' : anchor;
+  });
+  return googleAiRemoveUiNoise(googleAiHtmlToText(answer));
 }
 
 function googleAiImageKind(url, alt = '') {
@@ -681,7 +730,7 @@ async function googleAiUploadAttachment(attachment, { hl = 'en', signal = null, 
   };
 }
 
-async function googleAiAsk({ prompt, threadId = null, conversationId = null, mstk = null, timeoutMs = null, hl = null, attachments = [], research = false, deepSearch = false } = {}) {
+async function googleAiAsk({ prompt, threadId = null, conversationId = null, mstk = null, timeoutMs = null, hl = null, attachments = [], research = false, deepSearch = false, includeHtml = true } = {}) {
   const text = String(prompt || '').trim();
   if (!text) return { ok: false, error: 'Prompt is empty' };
   if (googleAiBusy) return { ok: false, error: 'A Google AI query is already running' };
@@ -791,8 +840,9 @@ async function googleAiAsk({ prompt, threadId = null, conversationId = null, mst
     }
 
     const mergedTokens = googleAiMergeTokens(tokens, responseTokens);
-    const answer = googleAiExtractAnswerText(raw);
-    const citations = googleAiExtractCitations(raw);
+    const markup = googleAiVisibleMarkup(raw);
+    const citations = googleAiExtractCitations(markup);
+    const answer = googleAiExtractAnswerText(markup, citations);
     const images = googleAiExtractImages(raw);
     const outThreadId = responseTokens.threadId || tokens.threadId || (session && session.threadId) || key || null;
     const outMstk = responseTokens.mstk || mergedTokens.mstk || mstk || null;
@@ -812,8 +862,7 @@ async function googleAiAsk({ prompt, threadId = null, conversationId = null, mst
       answer,
       text: answer,
       answerSource: answer.trim() ? 'folif' : 'empty',
-      answerHtml: raw,
-      raw,
+      answerHtml: includeHtml ? raw : null,
       citations,
       sources: citations,
       images,
