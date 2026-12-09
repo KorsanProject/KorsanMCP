@@ -7,6 +7,16 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- Include the UTC response time in Google AI Mode results as `retrieved_at`.
+- Print reusable tool selection guidance with `setup instructions`.
+
+### Changed
+
+- Guide MCP clients to use `korsan_web` for current facts and text descriptions of local images through the existing Google AI Mode engine.
+- Ask Google AI Mode for relevant source dates on time-sensitive questions, including follow-ups.
+
 ## [2.1.2] - 2026-12-09
 
 ### Changed

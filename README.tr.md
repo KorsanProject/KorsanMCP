@@ -108,13 +108,25 @@ Firefox ZIP'i için `about:debugging` → This Firefox → Load Temporary Add-on
 
 ### Web araştırması
 
-`korsan_web`, Google AI Mode yanıtındaki bağlantıları numaralandırır ve başlıklarıyla birlikte kaynak listesine ekler. `include_html: false` ile yanıtı, kaynakları ve görselleri içeren daha kısa çıktı alabilirsin.
+Güncel sürümleri, fiyatları, haberleri, takvimleri ve belgeleri KorsanMCP’nin Google AI Mode bağlantısıyla doğrulamak için `korsan_web` kullan. Sonuç, yanıttaki numaralı kaynak bağlantılarını korur. UTC biçimindeki `retrieved_at` alanı KorsanMCP’nin yanıtı ne zaman aldığını gösterir. Bilginin güncelliğini kaynak tarihlerinden kontrol et.
 
 ```json
 {"prompt":"Chrome ve Firefox için belgelenmiş kurulum adımlarını karşılaştır.","deep":true,"hl":"tr","include_html":false}
 ```
 
 Dönen `thread_id` ile `korsan_reply` üzerinden devam et. Dil, araştırma derinliği ve HTML ayarı konuşmada korunur. Yeni bir değer gönderdiğinde ayar o konuşma için güncellenir.
+
+### Görseli metin olarak inceleme
+
+`korsan_web` aracına yerel görselin yolunu ve neyi incelemesini istediğini ver. KorsanMCP’nin Google AI Mode motoru görseli okuyup istemcinin kullanabileceği bir metin döndürür. `include_html: false` ile yanıtı, kaynakları ve görsel bağlantılarını içeren kısa çıktı alabilirsin.
+
+```json
+{"prompt":"Hata mesajını yazıya dök ve ekranda nerede olduğunu tarif et.","images":["C:/Proje/ekran-goruntusu.png"],"hl":"tr","include_html":false}
+```
+
+### İstemci talimatları
+
+KorsanMCP, istemci bağlandığında ve araçları listelediğinde bu kullanım alanlarını bildirir. Aynı yönlendirmeyi istemcinin talimat dosyasına eklemek için `korsan-mcp setup instructions` komutunun Markdown çıktısını kullan. Depo kopyasında `node mcp/server.mjs setup instructions` komutunu çalıştır.
 
 ## Yapılandırma
 

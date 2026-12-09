@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { renderClient, writeClientConfig } from "../mcp/setup.mjs";
+import { renderClient, runSetup, writeClientConfig } from "../mcp/setup.mjs";
 
 const server = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
 
@@ -33,6 +33,17 @@ test("setup generates commands for standard, editor, OpenCode, and Codex configu
     ));
   }
   assert.throws(() => renderClient("missing-client"), /Unknown client/);
+});
+
+test("setup instructions prints the web and image routing rules", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  assert.equal(await runSetup(["instructions"]), 0);
+  assert.equal(log.mock.callCount(), 1);
+  const [instructions] = log.mock.calls[0].arguments;
+  assert.match(instructions, /^## KorsanMCP/);
+  assert.match(instructions, /korsan_web.*current facts/);
+  assert.match(instructions, /local file paths in `images`/);
+  assert.match(instructions, /include_html: false/);
 });
 
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {

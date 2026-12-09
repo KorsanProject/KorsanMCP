@@ -4,6 +4,7 @@ import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
 import { HOST, PORT } from "../shared/protocol.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
 
@@ -220,9 +221,11 @@ export async function runSetup(args) {
         "Usage: korsan-mcp setup --list",
         "       korsan-mcp setup CLIENT",
         "       korsan-mcp setup CLIENT --write [FILE]",
+        "       korsan-mcp setup instructions",
         "       korsan-mcp setup doctor",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
+        "Use setup instructions to print a Markdown block for your client's instruction file.",
         "Load the Chrome extension from " + EXTENSION,
       ].join("\n"));
       return 0;
@@ -234,6 +237,10 @@ export async function runSetup(args) {
       return 0;
     }
     if (args.length === 1 && name === "doctor") return await doctor();
+    if (args.length === 1 && name === "instructions") {
+      console.log(["## KorsanMCP for current facts and images", "", ...WEB_TOOL_ROUTING.map((rule) => "- " + rule)].join("\n"));
+      return 0;
+    }
     if (option === "--write" && args.length <= 3) {
       const result = await writeClientConfig(name, target);
       console.log((result.changed ? "Configured " : "Already configured in ") + result.file);

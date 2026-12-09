@@ -115,13 +115,25 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 
 ### Focused web research
 
-`korsan_web` keeps links from the provider answer as numbered references and lists their titles and URLs below the answer. Set `include_html: false` for a compact result with the answer, citations, and images.
+Use `korsan_web` to verify current versions, prices, news, schedules, and updated documentation through KorsanMCP's Google AI Mode. The result retains numbered source links from the answer. The UTC `retrieved_at` field records when KorsanMCP received the response. Check source dates to establish how recent the evidence is.
 
 ```json
 {"prompt":"Compare the documented installation steps for Chrome and Firefox.","deep":true,"hl":"en","include_html":false}
 ```
 
 Continue with `korsan_reply` and the returned `thread_id`. Google AI Mode follow-ups keep the language, research depth, and HTML settings. Pass an option explicitly to update it for that thread.
+
+### Read images with a text-only model
+
+Give `korsan_web` a local image path and ask a specific question. KorsanMCP's Google AI Mode analyzes the image and returns text the client can use. Set `include_html: false` for a compact result with the answer, citations, and image links.
+
+```json
+{"prompt":"Transcribe the error message and describe where it appears.","images":["/path/to/screenshot.png"],"include_html":false}
+```
+
+### Client instructions
+
+KorsanMCP advertises these tool choices when the client connects and lists its tools. To include the same guidance in your client's instruction file, copy the Markdown from `korsan-mcp setup instructions`. From a checkout, run `node mcp/server.mjs setup instructions`.
 
 ## Configuration
 

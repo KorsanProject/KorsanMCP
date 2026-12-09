@@ -465,6 +465,8 @@ check("MCP handshake announces korsan-mcp", async () => {
   assert.equal(init.serverInfo.name, "korsan-mcp");
   assert.match(init.instructions, /Claude/);
   assert.match(init.instructions, /fallback/i);
+  assert.match(init.instructions, /korsan_web.*current facts/);
+  assert.match(init.instructions, /Google AI Mode reads the images and returns text/);
 });
 
 check("tools/list exposes the merged tool surface", async () => {
@@ -484,6 +486,10 @@ check("tools/list exposes the merged tool surface", async () => {
   const prompt = listed.tools.find((item) => item.name === "korsan_prompt");
   assert.ok(prompt.inputSchema.properties.attachments, "korsan_prompt must accept attachments");
   assert.ok(prompt.inputSchema.properties.contract.enum.includes("code"), "contract must include code");
+  const web = listed.tools.find((item) => item.name === "korsan_web");
+  assert.match(web.description, /current facts/);
+  assert.match(web.description, /returns text for models that cannot view images/);
+  assert.match(web.inputSchema.properties.images.description, /explain in text/);
 });
 
 let claudeThread = null;
@@ -558,6 +564,7 @@ check("contract:code returns complete files", async () => {
 });
 
 check("korsan_web returns a Google AI answer, sources and images", async () => {
+  const startedAt = Date.now();
   const result = await tool("korsan_web", { prompt: "what changed today", timeout_ms: 30000 });
   assert.match(result.content[0].text, /WEB ANSWER/);
   assert.match(result.content[0].text, /Setup guide.*https:\/\/example\.com\/src/);
@@ -565,6 +572,29 @@ check("korsan_web returns a Google AI answer, sources and images", async () => {
   assert.equal(result.structuredContent.images[0].url, "https://example.com/x.png");
   assert.match(result.structuredContent.thread_id, /^kor-/);
   assert.equal(result.structuredContent.answer_html, "<p>WEB ANSWER</p>");
+  const retrievedAt = Date.parse(result.structuredContent.retrieved_at);
+  assert.ok(retrievedAt >= startedAt && retrievedAt <= Date.now());
+  assert.ok(result.content[0].text.includes("retrieved_at: " + result.structuredContent.retrieved_at));
+  assert.match(lastGoogleRequest.prompt, /check current primary sources/);
+});
+
+check("korsan_web sends a local image to Google AI and returns text", async () => {
+  const image = path.join(root, "extension", "icons", "icon16.png");
+  const result = await tool("korsan_web", {
+    prompt: "Describe this image and transcribe any visible text.",
+    images: [image],
+    hl: "tr",
+    include_html: false,
+    timeout_ms: 30000,
+  });
+  assert.deepEqual(result.content.map(({ type }) => type), ["text"]);
+  assert.equal(result.structuredContent.provider, "googleai");
+  assert.equal(result.structuredContent.answer, "WEB ANSWER");
+  assert.equal(result.structuredContent.answer_html, null);
+  assert.deepEqual(result.structuredContent.attachments, ["icon16.png"]);
+  assert.equal(lastGoogleRequest.attachments[0].mimeType, "image/png");
+  assert.equal(lastGoogleRequest.attachments[0].bytes, fs.readFileSync(image).toString("base64"));
+  assert.equal(lastGoogleRequest.includeHtml, false);
 });
 
 check("korsan_prompt prevents Google AI threads from being sent to Claude", async () => {
@@ -600,6 +630,7 @@ check("korsan_reply routes Google AI threads and attachments back to Google AI",
   assert.equal(lastGoogleRequest.hl, "tr");
   assert.equal(lastGoogleRequest.includeHtml, false);
   assert.match(lastGoogleRequest.prompt, /evidence|source URL/i);
+  assert.match(lastGoogleRequest.prompt, /check current primary sources/);
 
   const override = await tool("korsan_web", {
     thread_id: result.structuredContent.thread_id,
