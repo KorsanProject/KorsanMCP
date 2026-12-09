@@ -56,6 +56,12 @@ sh scripts/build-firefox.sh
 # powershell -ExecutionPolicy Bypass -File scripts/build-firefox.ps1
 ```
 
+## Browser extension releases
+
+Update the version in `package.json`, `shared/protocol.mjs`, and both extension manifests before tagging the release. Update the changelog for the same version.
+
+Run `pwsh -File scripts/package-extensions.ps1` to build the Chrome and Firefox ZIPs in `dist/extensions`. Pushing a version tag runs the tests and attaches the two extension ZIPs to the GitHub release. GitHub adds its source archive links automatically.
+
 ## Pull requests
 
 - Describe the problem, the fix, and any user-visible behavior change.

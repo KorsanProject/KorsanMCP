@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOST, PORT } from "../shared/protocol.mjs";
-import { BRIDGE_NAME } from "./lib/bridge.mjs";
+import { readBridgeHealth } from "./lib/bridge.mjs";
 
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url));
 const EXTENSION = fileURLToPath(new URL("../extension", import.meta.url));
@@ -199,12 +199,8 @@ async function doctor() {
   console.log("Server " + SERVER);
   console.log("Extension " + EXTENSION);
   const address = "http://" + HOST + ":" + PORT + "/health";
-  let health;
-  try {
-    const response = await fetch(address, { redirect: "error", signal: AbortSignal.timeout(1500) });
-    if (response.ok) health = await response.json();
-  } catch {}
-  if (health?.name !== BRIDGE_NAME || health.ok !== true) {
+  const health = await readBridgeHealth();
+  if (!health) {
     console.error("Bridge unavailable at " + address + ". Start KorsanMCP from an MCP client and check the configured port.");
     return 1;
   }

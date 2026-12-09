@@ -203,7 +203,7 @@ function qwenClassify(err) {
 
 async function qwenCookiesFor(profile = qwenProfile) {
   try {
-    const all = await chrome.cookies.getAll({});
+    const all = await korsanBrowser.cookies.getAll({});
     return all.filter((cookie) => profile.cookieDomain.test(String(cookie.domain || "")));
   } catch {
     return [];
@@ -222,7 +222,7 @@ async function qwenPickProfile(force = false) {
   if (qwenProfileReady && !force) return qwenProfile;
   let site = "auto";
   try {
-    const stored = await chrome.storage.local.get({ qwenSite: "auto" });
+    const stored = await korsanBrowser.storage.local.get({ qwenSite: "auto" });
     site = String(stored.qwenSite || "auto");
   } catch {
     // Storage may be unavailable during startup; auto detection still works.
@@ -254,7 +254,7 @@ async function qwenInstallDnr(force = false) {
   const fingerprint = qwenProfile.chatOrigin + "|" + cookie + "|" + qwenVersion;
   if (!force && fingerprint === qwenDnrFingerprint) return;
   qwenDnrFingerprint = fingerprint;
-  if (!chrome.declarativeNetRequest) return;
+  if (!korsanBrowser.declarativeNetRequest) return;
   const common = [
     { header: "cookie", operation: "set", value: cookie },
     { header: "origin", operation: "set", value: qwenProfile.webOrigin },
@@ -292,7 +292,7 @@ async function qwenInstallDnr(force = false) {
     },
   ];
   try {
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: QWEN_DNR_RULE_IDS, addRules: rules });
+    await korsanBrowser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: QWEN_DNR_RULE_IDS, addRules: rules });
   } catch (err) {
     qwenDnrFingerprint = "";
     throw new Error("Could not install Qwen request headers: " + qwenErrorText(err));
@@ -821,9 +821,9 @@ function qwenCaptchaUrl(message) {
 async function qwenWakeChallenge() {
   // An open Qwen tab can still hold a stale WAF cookie. Reloading the page makes it
   // re-run the JS challenge, which writes a fresh cookie; then retry with that cookie.
-  if (!chrome.tabs || !chrome.tabs.query) return false;
+  if (!korsanBrowser.tabs || !korsanBrowser.tabs.query) return false;
   try {
-    const tabs = await chrome.tabs.query({ url: qwenProfile.webOrigin + "/*" });
+    const tabs = await korsanBrowser.tabs.query({ url: qwenProfile.webOrigin + "/*" });
     const tab = tabs && tabs[0];
     // Never open a tab for a normal ask: recovery only reuses a tab that is
     // already open, otherwise the request stays fully in the background.
@@ -831,16 +831,16 @@ async function qwenWakeChallenge() {
     const loaded = new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(listener);
+        korsanBrowser.tabs.onUpdated.removeListener(listener);
         resolve();
       };
       const timer = setTimeout(done, 8000);
       function listener(tabId, info) {
         if (tabId === tab.id && info && info.status === "complete") done();
       }
-      chrome.tabs.onUpdated.addListener(listener);
+      korsanBrowser.tabs.onUpdated.addListener(listener);
     });
-    await chrome.tabs.reload(tab.id);
+    await korsanBrowser.tabs.reload(tab.id);
     await loaded;
     await new Promise((resolve) => setTimeout(resolve, 1500));
     qwenDnrFingerprint = "";
@@ -1032,7 +1032,7 @@ async function qwenUnblock(args = {}) {
   // cookie); otherwise it explains what to do without touching the browser UI.
   let tab = null;
   try {
-    const tabs = await chrome.tabs.query({ url: qwenProfile.webOrigin + "/*" });
+    const tabs = await korsanBrowser.tabs.query({ url: qwenProfile.webOrigin + "/*" });
     tab = (tabs || []).find((item) => item && item.id) || null;
   } catch {
     tab = null;
@@ -1048,7 +1048,7 @@ async function qwenUnblock(args = {}) {
     };
   }
   try {
-    await chrome.tabs.reload(tab.id);
+    await korsanBrowser.tabs.reload(tab.id);
   } catch {
     // The tab may have closed between the query and the reload.
   }
@@ -1065,23 +1065,20 @@ async function qwenUnblock(args = {}) {
   };
 }
 
-function qwenCaptures() {
-  return new Promise((resolve) => {
-    try {
-      chrome.storage.local.get({ qaCapture: [] }, (value) => {
-        resolve(Array.isArray(value.qaCapture) ? value.qaCapture : []);
-      });
-    } catch {
-      resolve([]);
-    }
-  });
+async function qwenCaptures() {
+  try {
+    const value = await korsanBrowser.storage.local.get({ qaCapture: [] });
+    return Array.isArray(value.qaCapture) ? value.qaCapture : [];
+  } catch {
+    return [];
+  }
 }
 
 async function qwenDiagnostics() {
   await qwenPickProfile();
   const names = [];
   try {
-    const all = await chrome.cookies.getAll({});
+    const all = await korsanBrowser.cookies.getAll({});
     for (const cookie of all) {
       if (qwenProfile.cookieDomain.test(String(cookie.domain || ""))) names.push(cookie.name);
     }
@@ -1178,8 +1175,8 @@ async function qwenSite(args = {}) {
   if (typeof args.id === "string") {
     if (!valid.includes(args.id)) return { ok: false, error: "Unknown site: " + args.id, sites: valid };
     try {
-      if (args.id === "auto") await chrome.storage.local.remove("qwenSite");
-      else await chrome.storage.local.set({ qwenSite: args.id });
+      if (args.id === "auto") await korsanBrowser.storage.local.remove("qwenSite");
+      else await korsanBrowser.storage.local.set({ qwenSite: args.id });
     } catch (err) {
       return { ok: false, error: qwenErrorText(err) };
     }

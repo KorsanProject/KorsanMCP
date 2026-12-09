@@ -74,13 +74,19 @@ ChatGPT web, özel MCP sunucularına HTTP veya SSE üzerinden bağlanır. Korsan
 
 ## Eklentiyi yükle
 
+Chrome ZIP'ini [GitHub Releases](https://github.com/KorsanProject/KorsanMCP/releases) sayfasından indirip çıkartabilir veya kurucunun gösterdiği eklenti klasörünü kullanabilirsin. MCP sunucusunu tarayıcıyla aynı bilgisayarda çalıştır.
+
 1. `chrome://extensions` → Developer mode.
-2. Load unpacked → `<kurulum>/extension` (veya repo `extension`).
+2. Load unpacked → `manifest.json` içeren klasör.
 3. Dosya değişince Reload.
+
+Firefox ZIP'i için `about:debugging` → This Firefox → Load Temporary Add-on adımlarını izle ve çıkartılan `manifest.json` dosyasını seç.
 
 ## Doğrula
 
 İstemciyi başlatıp köprü ile tarayıcı eklentisini `korsan-mcp setup doctor` komutuyla kontrol et.
+
+Çalışan bir KorsanMCP köprüsünü birden fazla MCP istemcisi paylaşabilir. İstemci port çakışması raporluyorsa KorsanMCP'yi güncelle ve istemciyi yeniden başlat.
 
 1. `korsan_status` → `bridge.extension_connected: true`, 4 sağlayıcı.
 2. `korsan_prompt { "task": "tek cümleyle merhaba de", "contract": "none" }` → `provider: claude`.

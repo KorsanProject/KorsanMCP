@@ -112,7 +112,7 @@ function classify(err) {
 
 async function stored(defaults) {
   try {
-    return await chrome.storage.local.get(defaults);
+    return await korsanBrowser.storage.local.get(defaults);
   } catch {
     return defaults;
   }
@@ -120,7 +120,7 @@ async function stored(defaults) {
 
 async function putStorage(values) {
   try {
-    await chrome.storage.local.set(values);
+    await korsanBrowser.storage.local.set(values);
   } catch {
     // Cosmetic ids only; losing them is harmless.
   }
@@ -128,7 +128,7 @@ async function putStorage(values) {
 
 async function browserCookies() {
   try {
-    return await chrome.cookies.getAll({ domain: "claude.ai" });
+    return await korsanBrowser.cookies.getAll({ domain: "claude.ai" });
   } catch {
     return [];
   }
@@ -178,7 +178,7 @@ async function installDnr(force = false) {
   const cookie = cookieHeader(cookies);
   const fingerprint = [cookie, ids.device, ids.anonymous, ids.activity].join("|");
   if (!force && fingerprint === state.dnrFingerprint) return;
-  if (!chrome.declarativeNetRequest) throw new Error("declarativeNetRequest is unavailable in this Chrome build");
+  if (!korsanBrowser.declarativeNetRequest) throw new Error("declarativeNetRequest is unavailable in this Chrome build");
   // Cookie is intentionally NOT set via DNR: Chrome only allows append for Cookie,
   // and appending risks duplicates. Extension fetch with credentials:"include" and
   // host_permissions already sends the profile's claude.ai cookies.
@@ -202,7 +202,7 @@ async function installDnr(force = false) {
     condition: { urlFilter: "||claude.ai/", resourceTypes: ["xmlhttprequest", "other"] },
   }];
   try {
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: CLAUDE_DNR_RULE_IDS, addRules: rules });
+    await korsanBrowser.declarativeNetRequest.updateDynamicRules({ removeRuleIds: CLAUDE_DNR_RULE_IDS, addRules: rules });
     state.dnrFingerprint = fingerprint;
   } catch (err) {
     state.dnrFingerprint = "";
@@ -577,12 +577,12 @@ async function runTurn({ org, chatId, parentId, prompt, model, mode, webSearch, 
 async function wakeChallenge() {
   // Never open a tab. Only reload a claude.ai tab the user already has so the
   // browser can renew Cloudflare's cf_clearance cookie, then retry once.
-  if (!chrome.tabs || !chrome.tabs.query) return false;
+  if (!korsanBrowser.tabs || !korsanBrowser.tabs.query) return false;
   try {
-    const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
+    const tabs = await korsanBrowser.tabs.query({ url: "https://claude.ai/*" });
     const tab = (tabs || []).find((item) => item && item.id);
     if (!tab) return false;
-    await chrome.tabs.reload(tab.id);
+    await korsanBrowser.tabs.reload(tab.id);
     await new Promise((resolve) => setTimeout(resolve, 2500));
     state.dnrFingerprint = "";
     state.orgId = null;
@@ -778,8 +778,8 @@ async function claudeUnblock(args = {}) {
   const target = allowed ? args.url : CLAUDE_ORIGIN + "/new";
   let tab = null;
   try {
-    if (chrome.tabs && chrome.tabs.query) {
-      const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
+    if (korsanBrowser.tabs && korsanBrowser.tabs.query) {
+      const tabs = await korsanBrowser.tabs.query({ url: "https://claude.ai/*" });
       tab = (tabs || []).find((item) => item && item.id) || null;
     }
   } catch {
@@ -796,7 +796,7 @@ async function claudeUnblock(args = {}) {
     };
   }
   try {
-    await chrome.tabs.reload(tab.id);
+    await korsanBrowser.tabs.reload(tab.id);
   } catch {
     // The tab may have closed between the query and the reload.
   }

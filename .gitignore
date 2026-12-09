@@ -1,8 +1,9 @@
 # Dependencies
 node_modules/
 
-# Generated Firefox build
+# Generated browser builds
 extension-firefox/
+dist/extensions/
 
 # Logs
 *.log

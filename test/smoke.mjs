@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -14,7 +15,10 @@ import { LIMITS } from "../shared/protocol.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
-const PORT = 8899;
+const occupiedPort = http.createServer((_req, res) => res.writeHead(404).end());
+occupiedPort.listen(0, "127.0.0.1");
+await once(occupiedPort, "listening");
+const PORT = occupiedPort.address().port;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "korsan-test-"));
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
@@ -29,6 +33,7 @@ function check(name, fn) {
 // ---------------------------------------------------------------------------
 check("service-worker scope has no duplicate declarations", () => {
   const sources = [
+    "extension/browser-api.js",
     "extension/sse.js",
     "extension/engines/claude.js",
     "extension/engines/qwen.js",
@@ -39,7 +44,7 @@ check("service-worker scope has no duplicate declarations", () => {
   assert.doesNotThrow(() => new Function(sources.join("\n;\n")));
 });
 
-check("all four engines load into one extension scope", () => {
+function createEngineSandbox() {
   const sandbox = {
     console,
     setTimeout,
@@ -68,7 +73,13 @@ check("all four engines load into one extension scope", () => {
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  return sandbox;
+}
+
+check("all four engines load into one extension scope", () => {
+  const sandbox = createEngineSandbox();
   for (const file of [
+    "extension/browser-api.js",
     "extension/sse.js",
     "extension/engines/claude.js",
     "extension/engines/qwen.js",
@@ -83,6 +94,31 @@ check("all four engines load into one extension scope", () => {
   }
   assert.equal(typeof sandbox.KorsanBridge.connect, "function");
   assert.equal(typeof sandbox.KorsanBridge.providers, "function");
+});
+
+check("Firefox background page loads the engines and connects using browser APIs", async () => {
+  const sandbox = createEngineSandbox();
+  const event = { addListener() {} };
+  sandbox.browser = sandbox.chrome;
+  delete sandbox.chrome;
+  Object.assign(sandbox.browser.runtime, { onInstalled: event, onStartup: event, onMessage: event });
+  sandbox.browser.alarms.onAlarm = event;
+  sandbox.browser.action.onClicked = event;
+  sandbox.browser.storage.local.get = async () => ({ korsanBridgePort: 8791 });
+  const opened = [];
+  sandbox.WebSocket = class {
+    constructor(url) { opened.push(url); }
+    addEventListener() {}
+  };
+
+  const manifest = JSON.parse(read("extension/manifest.firefox.json"));
+  for (const script of manifest.background.scripts) {
+    vm.runInContext(read("extension/" + script), sandbox, { filename: script });
+  }
+  await delay(0);
+  assert.equal(typeof sandbox.ClaudeEngine.ask, "function");
+  assert.equal(typeof sandbox.KorsanBridge.connect, "function");
+  assert.deepEqual(opened, ["ws://127.0.0.1:8791/extension"]);
 });
 
 check("DNR rule ids do not collide", () => {
@@ -299,6 +335,7 @@ function createFakeExtension(WebSocketType = TrackedWebSocket) {
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(read("extension/browser-api.js"), sandbox, { filename: "extension/browser-api.js" });
   vm.runInContext(read("extension/bridge.js"), sandbox, { filename: "extension/bridge.js" });
   Object.assign(sandbox, stubEngines());
   return sandbox;
@@ -356,17 +393,24 @@ check("extension shares a connection in progress and drops replies after reconne
   assert.deepEqual(opened[1].sent.map((message) => message.t), ["hello"]);
 });
 
-check("bridge rejects a forwarded request when the extension disconnects", async () => {
+check("bridge finds and forwards to a local leader with an unavailable global proxy", async () => {
   const bridge = new Bridge({ port: 0 });
+  const previousAgent = http.globalAgent;
+  const unavailableProxy = new http.Agent();
+  unavailableProxy.createConnection = (_options, callback) => {
+    callback(new Error("Configured proxy is unavailable"));
+  };
   let follower;
   let socket;
   try {
+    http.globalAgent = unavailableProxy;
     await bridge.start();
     const { port } = bridge.server.address();
     follower = new Bridge({ port });
     assert.equal(await follower.start(), "follower");
     socket = new WebSocket("ws://127.0.0.1:" + port + "/extension");
     await once(socket, "open");
+    assert.equal((await follower.describe()).extension_connected, true);
     const disconnect = once(socket, "message").then(() => socket.close());
     const request = follower.rpc("googleai", "ask", { prompt: "wait for the response" }, 0);
     await Promise.all([
@@ -378,6 +422,8 @@ check("bridge rejects a forwarded request when the extension disconnects", async
     ]);
     assert.equal((await bridge.describe()).pending, 0);
   } finally {
+    http.globalAgent = previousAgent;
+    unavailableProxy.destroy();
     socket?.close();
     await follower?.stop();
     await bridge.stop();
@@ -602,6 +648,14 @@ check("korsan_image enforces the remote limit against the received bytes", async
 let failed = 0;
 
 async function main() {
+  const blocked = await tool("korsan_status", {});
+  assert.equal(blocked.structuredContent.bridge.role, null);
+  assert.match(blocked.structuredContent.bridge.last_error, /did not answer as a KorsanMCP bridge/);
+  await new Promise((resolve) => occupiedPort.close(resolve));
+  const recovered = await tool("korsan_status", {});
+  assert.equal(recovered.structuredContent.bridge.role, "leader");
+  assert.equal(recovered.structuredContent.bridge.last_error, undefined);
+  console.log("  ok  MCP retries after its port becomes available");
   await waitForBridge();
   await startFakeExtension();
   for (const { name, fn } of checks) {
@@ -626,6 +680,7 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
+    if (occupiedPort.listening) occupiedPort.close();
     for (const openSocket of sockets) {
       try { openSocket.close(); } catch {}
     }

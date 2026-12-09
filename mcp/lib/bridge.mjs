@@ -3,7 +3,45 @@ import { acceptWebSocket } from "./ws.mjs";
 import { HOST, PORT } from "../../shared/protocol.mjs";
 
 const MAX_BODY = 80 * 1024 * 1024;
-export const BRIDGE_NAME = "korsan-mcp-bridge";
+const BRIDGE_NAME = "korsan-mcp-bridge";
+
+export function readBridgeHealth({ host = HOST, port = PORT } = {}) {
+  return new Promise((resolve) => {
+    const finish = (health = null) => {
+      clearTimeout(deadline);
+      resolve(health);
+    };
+    // The browser bridge is local, even when the client uses an HTTP proxy.
+    const req = http.get({ host, port, path: "/health", agent: false }, (res) => {
+      if (res.statusCode !== 200) {
+        req.destroy();
+        finish();
+        return;
+      }
+      let raw = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        raw += chunk;
+        if (raw.length > 8192) req.destroy();
+      });
+      res.on("end", () => {
+        try {
+          const health = JSON.parse(raw);
+          finish(health?.ok === true && health.name === BRIDGE_NAME ? health : null);
+        } catch {
+          finish();
+        }
+      });
+      res.on("error", () => finish());
+    });
+    const deadline = setTimeout(() => {
+      req.destroy();
+      finish();
+    }, 1500);
+    req.on("error", () => finish());
+    req.on("close", () => finish());
+  });
+}
 
 function fail(message, code) {
   const error = new Error(message);
@@ -34,9 +72,9 @@ export class Bridge {
       return this.role;
     } catch (err) {
       if (err && err.code === "EADDRINUSE") {
-        const alive = await this._probe();
+        const alive = await readBridgeHealth(this);
         if (!alive) {
-          throw new Error("Port " + this.port + " is already in use by a program that is not a KorsanMCP bridge.");
+          throw fail("Port " + this.port + " is occupied and did not answer as a KorsanMCP bridge. Check the listener or configure the same free port in the MCP server and browser extension.", "bridge");
         }
         this.role = "follower";
         this.log("another KorsanMCP bridge owns " + this.port + ", forwarding requests");
@@ -75,7 +113,7 @@ export class Bridge {
       uptime_ms: Date.now() - this.startedAt,
     };
     if (this.role === "follower") {
-      const leader = await this._leaderHealth();
+      const leader = await readBridgeHealth(this);
       if (leader) {
         status.leader = {
           role: leader.role || "leader",
@@ -119,10 +157,12 @@ export class Bridge {
   _forward(provider, op, args, timeoutMs) {
     return new Promise((resolve, reject) => {
       const body = Buffer.from(JSON.stringify({ provider, op, args, timeoutMs }), "utf8");
+      const rejectTransport = (err) => reject(fail("Could not reach leader bridge: " + err.message, "bridge"));
       const req = http.request({
         host: this.host,
         port: this.port,
         path: "/rpc",
+        agent: false,
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -131,7 +171,11 @@ export class Bridge {
       }, (res) => {
         let raw = "";
         res.setEncoding("utf8");
-        res.on("data", (chunk) => { raw += chunk; if (raw.length > MAX_BODY) req.destroy(); });
+        res.on("error", rejectTransport);
+        res.on("data", (chunk) => {
+          raw += chunk;
+          if (raw.length > MAX_BODY) req.destroy(new Error("Leader bridge response is too large"));
+        });
         res.on("end", () => {
           let parsed = null;
           try { parsed = JSON.parse(raw); } catch {}
@@ -143,50 +187,8 @@ export class Bridge {
           reject(err);
         });
       });
-      req.on("error", (err) => reject(fail("Could not reach leader bridge: " + err.message, "bridge")));
+      req.on("error", rejectTransport);
       req.write(body);
-      req.end();
-    });
-  }
-
-  async _leaderHealth() {
-    return new Promise((resolve) => {
-      const req = http.request({ host: this.host, port: this.port, path: "/health", method: "GET", timeout: 1500 }, (res) => {
-        let raw = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk) => { raw += chunk; });
-        res.on("end", () => {
-          try {
-            const json = JSON.parse(raw);
-            resolve(json && json.ok && json.name === BRIDGE_NAME ? json : null);
-          } catch {
-            resolve(null);
-          }
-        });
-      });
-      req.on("error", () => resolve(null));
-      req.on("timeout", () => { req.destroy(); resolve(null); });
-      req.end();
-    });
-  }
-
-  async _probe() {
-    return new Promise((resolve) => {
-      const req = http.request({ host: this.host, port: this.port, path: "/health", method: "GET", timeout: 1500 }, (res) => {
-        let raw = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk) => { raw += chunk; });
-        res.on("end", () => {
-          try {
-            const json = JSON.parse(raw);
-            resolve(Boolean(json && json.ok && json.name === BRIDGE_NAME));
-          } catch {
-            resolve(false);
-          }
-        });
-      });
-      req.on("error", () => resolve(false));
-      req.on("timeout", () => { req.destroy(); resolve(false); });
       req.end();
     });
   }
