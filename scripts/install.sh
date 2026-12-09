@@ -12,6 +12,8 @@ INSTALL_ROOT="${KORSAN_INSTALL_DIR:-$HOME/.korsan-mcp}"
 BIN_DIR="${KORSAN_BIN_DIR:-$HOME/.local/bin}"
 SOURCE="${KORSAN_SOURCE:-}"
 CLIENT=""
+CONFIGURE_CLIENT=0
+OPEN_EXTENSION_SETUP=0
 DEFAULT_REPO="${KORSAN_REPO:-KorsanProject/KorsanMCP}"
 DEFAULT_REF="${KORSAN_REF:-main}"
 
@@ -23,13 +25,16 @@ usage() {
 KorsanMCP installer
 
 Usage:
-  sh scripts/install.sh [--source PATH|URL] [--client NAME]
+  sh scripts/install.sh [--source PATH|URL] [--client NAME] [--configure-client] [--open-extension-setup]
 
 Options:
   --source PATH|URL   KorsanMCP checkout directory, or a .tar.gz/.zip archive/URL.
                       Defaults to the checkout this script lives in, then the
                       GitHub archive of KORSAN_REPO/KORSAN_REF.
   --client NAME       Print the configuration for this MCP client after installation.
+  --configure-client  Write the selected MCP client configuration.
+  --open-extension-setup
+                      Open the Chrome extension page and show the folder to load.
   -h, --help          Show this help.
 
 Environment:
@@ -57,6 +62,14 @@ while [ "$#" -gt 0 ]; do
       CLIENT="$2"
       shift 2
       ;;
+    --configure-client)
+      CONFIGURE_CLIENT=1
+      shift
+      ;;
+    --open-extension-setup)
+      OPEN_EXTENSION_SETUP=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -66,6 +79,10 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$CONFIGURE_CLIENT" -eq 1 ] && [ -z "$CLIENT" ]; then
+  err "--configure-client requires --client"
+fi
 
 command -v node >/dev/null 2>&1 || err "Node.js 20+ is required: https://nodejs.org/"
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || err "could not run node"
@@ -146,7 +163,7 @@ mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
 INSTALL_ROOT="$(CDPATH= cd -- "$INSTALL_ROOT" && pwd -P)"
 BIN_DIR="$(CDPATH= cd -- "$BIN_DIR" && pwd -P)"
 STAGE="$(mktemp -d "$INSTALL_ROOT/.app-stage.XXXXXX")"
-for item in mcp shared extension bin package.json README.md README.tr.md LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md; do
+for item in mcp shared extension bin package.json README.md README.tr.md INSTALL.md docs LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md; do
   if [ -e "$SRC_ROOT/$item" ]; then
     cp -R "$SRC_ROOT/$item" "$STAGE/"
   fi
@@ -154,7 +171,7 @@ done
 [ -f "$STAGE/mcp/server.mjs" ] && [ -f "$STAGE/extension/manifest.json" ] || err "the staged source is missing the server or browser extension"
 VERSION="$(node -p 'require(process.argv[1]).version' "$STAGE/package.json")" || err "invalid package metadata"
 if [ -n "$CLIENT" ]; then
-  case "$CLIENT" in -*|doctor) err "invalid client profile: $CLIENT" ;; esac
+  case "$CLIENT" in -*|doctor|extension|instructions) err "invalid client profile: $CLIENT" ;; esac
   [ -f "$STAGE/mcp/setup.mjs" ] || err "this source version has no client setup command"
   node "$STAGE/mcp/server.mjs" setup "$CLIENT" >/dev/null || err "invalid client profile: $CLIENT"
 fi
@@ -186,8 +203,16 @@ chmod +x "$LAUNCHER"
 say "$APP_NAME $VERSION installed."
 say "  Extension: $EXT_DIR"
 say "  Launcher:  $LAUNCHER"
-say "Load the extension via chrome://extensions, Developer mode, Load unpacked."
-if [ -n "$CLIENT" ]; then
+if [ "$OPEN_EXTENSION_SETUP" -eq 1 ]; then
+  node "$SERVER" setup extension --open ||
+    say "Open chrome://extensions/ and load the extension folder shown above." >&2
+else
+  say "Load the extension via chrome://extensions, Developer mode, Load unpacked."
+fi
+if [ "$CONFIGURE_CLIENT" -eq 1 ]; then
+  node "$SERVER" setup "$CLIENT" --write
+  say "Restart $CLIENT after loading or reloading the extension."
+elif [ -n "$CLIENT" ]; then
   node "$SERVER" setup "$CLIENT"
 elif [ -f "$APP_DIR/mcp/setup.mjs" ]; then
   say "Run the launcher with setup --list to see the supported clients."

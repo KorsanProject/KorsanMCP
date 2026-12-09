@@ -1,166 +1,21 @@
 # KorsanMCP
 
-[![CI](https://github.com/KorsanProject/KorsanMCP/actions/workflows/ci.yml/badge.svg)](https://github.com/KorsanProject/KorsanMCP/actions/workflows/ci.yml)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
+[English](README.md)
 
-**Claude**, **Qwen**, **Hark** ve **Google AI Mode**'u tek MCP sunucusu + tek tarayıcı eklentisinde birleştirir. API anahtarı yok; her şey oturum açılmış tarayıcı seanslarınız üzerinden, `127.0.0.1` üzerindeki tek köprüyle çalışır.
+Yapay zekân tarayıcın üzerinden güncel bilgi bulsun ve görselleri okusun. Google AI Mode, Claude, Qwen ve Hark ile çalışır.
 
-> English version: [README.md](README.md#english)
+## Kur
 
-## Özellikler
-
-- **Claude Sonnet 5.5** — prompter: araştırma, plan, review, kod.
-- **Qwen4-Max** — Claude yoksa otomatik fallback.
-- **Hark** — kendi VM/tarayıcısı olan agentic AI; gerçek tarayıcı işleri için.
-- **Google AI Mode** — güncel, kaynaklı cevaplar ve görsel işleri.
-
-## Gereksinimler
-
-- Node 20+ (`node -v`)
-- Chrome'da şu sitelere giriş: claude.ai, qwen.com, hark.com/chat, google.com
-
-## Kurulum
-
-### AI ajanıyla kur
-
-Bu isteği terminal erişimi olan bir kodlama ajanına yapıştır.
+Bu isteği bilgisayarında komut çalıştırabilen bir AI kodlama ajanına yapıştır.
 
 ```text
-KorsanProject/KorsanMCP'yi resmi README'ye göre işletim sistemime kur. MCP istemcimi yapılandır, tarayıcı eklentisini hazırla ve setup doctor ile bağlantıyı doğrula. Tarayıcıda tıklamam veya giriş yapmam gerekirse adımları göster.
+KorsanMCP'yi tarayıcı eklentisiyle birlikte bilgisayarıma kur. https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/INSTALL.md dosyasındaki adımları uygula ve çalıştığını doğrula.
 ```
 
-Kurulum ve yapılandırma değişiklikleri için ajanın kendi izin ekranlarını kullan.
+Masaüstüne erişebilen ajan eklentiyi de yükleyebilir. Tıklaman veya giriş yapman gerekirse ne yapacağını söyler.
 
-### Terminalden kur
+## Dene
 
-Linux / macOS:
+> KorsanMCP ile en son Node.js sürümünü bul ve kaynağını göster.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh | sh
-```
-
-Windows (PowerShell):
-
-```powershell
-irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1 | iex
-```
-
-Kurucu, başlatıcı ile Chrome eklentisinin yollarını gösterir. Kurulum sırasında istemci ayarını almak için Linux veya macOS'ta `--client cursor`, PowerShell'de `-Client cursor` kullanabilirsin.
-
-Windows'ta repo klasöründen Cursor ayarını eklemek ve Chrome eklenti kurulumunu açmak için şu komutu çalıştır.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -ConfigureClient -OpenExtensionSetup
-```
-
-`-ConfigureClient`, `setup CLIENT --write` destekleyen profillerde KorsanMCP ayarını istemcinin yapılandırmasına ekler. `-OpenExtensionSetup`, Chrome'un eklenti sayfasını açıp kurulan eklenti klasörünün yolunu panoya kopyalar. Chrome'da **Geliştirici modu**'nu aç, **Paketlenmemiş öğe yükle**'ye tıkla ve klasör yolunu yapıştırıp seç. KorsanMCP aynı klasörden zaten yüklüyse eklenti kartındaki **Yeniden yükle**'ye tıkla. İstemcinin ayarı okuması için yeniden başlat.
-
-Depo kopyasından `npm install -g .` ile de kurabilirsin. Paketle gelen eklentinin yolu `korsan-mcp setup --help` çıktısında yer alır.
-
-## MCP'yi ekle
-
-Kurulumda gösterilen başlatıcıyı kullan. Depo kopyasından çalışıyorsan `node mcp/server.mjs setup` ile aynı komutlara erişebilirsin.
-
-```sh
-korsan-mcp setup --list
-korsan-mcp setup cursor
-korsan-mcp setup cursor --write
-```
-
-İkinci komut, Node.js ile sunucunun tam yollarını içeren ayarı gösterir. Son komut, ayarı Cursor'ın kullanıcı dosyasına ekler. Diğer MCP sunucularını korur ve dosya değiştiğinde önceki sürümü yedekler. Başka bir JSON dosyası için `--write DOSYA` kullanabilirsin. Yorumlu JSONC ve TOML dosyalarında çıktıdaki bölümü istemcinin ayar düzenleyicisine ekle.
-
-| İstemci | Profil | Ayar konumu |
-|---|---|---|
-| Claude Desktop | `claude-desktop` | Kullanıcı `claude_desktop_config.json` dosyası |
-| Claude Code | `claude-code` | Projedeki `.mcp.json` |
-| Codex | `codex` | `config.toml` içindeki `[mcp_servers.korsan]` |
-| GitHub Copilot | `copilot` | Kullanıcı `mcp-config.json` dosyası. Proje için `--write .mcp.json`. |
-| VS Code editör yönetimli MCP | `vscode` | Projedeki `.vscode/mcp.json` |
-| Cursor ve Grok Build Agents Window | `cursor` | Kullanıcı `~/.cursor/mcp.json` dosyası |
-| Grok Build Terminal UI | `grok` | `config.toml` içindeki `[mcp_servers.korsan]` |
-| Gemini CLI | `gemini` | Kullanıcı `~/.gemini/settings.json` dosyası |
-| Kiro IDE ve CLI | `kiro` | Kullanıcı `~/.kiro/settings/mcp.json` dosyası |
-| OpenCode | `opencode` veya `opencode-v1` | Sürümüne uygun OpenCode ayar dosyası |
-| Windsurf / Devin Desktop | `windsurf` | Uygulamadaki MCP ayar dosyası |
-| LM Studio | `lm-studio` | Program → Install → Edit mcp.json |
-| Cline | `cline` | Cline'ın MCP sunucu ayarları |
-| Roo Code | `roo` | Projedeki `.roo/mcp.json` |
-| Diğer yerel MCP istemcileri | `generic` | Çıktıdaki çalıştırılabilir dosya ve argümanları bir stdio sunucusu olarak ekle |
-
-Copilot ve VS Code’un editör yönetimli MCP ayarları farklı dosya biçimleri kullanır. OpenCode V2 sunucu kayıtlarını `mcp.servers` altında toplar. [Copilot ve VS Code yapılandırması](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode geçiş rehberi](https://opencode.ai/docs/migrate-v1/#mcp-servers)
-
-ChatGPT web, özel MCP sunucularına HTTP veya SSE üzerinden bağlanır. KorsanMCP’nin kurulum profilleri yerel stdio kullanır. [ChatGPT özel MCP sunucusu belgeleri](https://developers.openai.com/api/docs/guides/custom-mcp-server)
-
-## Eklentiyi yükle
-
-Chrome ZIP'ini [GitHub Releases](https://github.com/KorsanProject/KorsanMCP/releases) sayfasından indirip çıkartabilir veya kurucunun gösterdiği eklenti klasörünü kullanabilirsin. MCP sunucusunu tarayıcıyla aynı bilgisayarda çalıştır.
-
-1. `chrome://extensions` → Developer mode.
-2. Load unpacked → `manifest.json` içeren klasör.
-3. Dosya değişince Reload.
-
-Firefox ZIP'i için `about:debugging` → This Firefox → Load Temporary Add-on adımlarını izle ve çıkartılan `manifest.json` dosyasını seç.
-
-## Doğrula
-
-İstemciyi başlatıp köprü ile tarayıcı eklentisini `korsan-mcp setup doctor` komutuyla kontrol et.
-
-Çalışan bir KorsanMCP köprüsünü birden fazla MCP istemcisi paylaşabilir. İstemci port çakışması raporluyorsa KorsanMCP'yi güncelle ve istemciyi yeniden başlat.
-
-1. `korsan_status` → `bridge.extension_connected: true`, 4 sağlayıcı.
-2. `korsan_prompt { "task": "tek cümleyle merhaba de", "contract": "none" }` → `provider: claude`.
-3. `korsan_web { "prompt": "bugünün tarihi ne" }` → kaynaklı cevap.
-
-## Araçlar
-
-| Araç | Ne yapar |
-|---|---|
-| `korsan_prompt` | Ana araç. Claude (Qwen fallback): plan/review/kod |
-| `korsan_reply` | Claude, Qwen veya Google AI Mode konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
-| `korsan_web` | Google AI Mode: güncel bilgi, kaynaklar, görseller |
-| `korsan_agent` | Hark: VM/tarayıcılı agentic AI |
-| `korsan_image` | Görseli MCP `image` içeriği olarak verir (URL veya yerel) |
-| `korsan_status` | Köprü + her sağlayıcı durumu |
-| `korsan_models` | Kullanılabilir model kimlikleri |
-| `korsan_unblock` | Captcha/risk sonrası açık sekmeyi tazeler |
-| `korsan_stop` | Süren isteği iptal eder |
-
-### Web araştırması
-
-Güncel sürümleri, fiyatları, haberleri, takvimleri ve belgeleri KorsanMCP’nin Google AI Mode bağlantısıyla doğrulamak için `korsan_web` kullan. Sonuç, yanıttaki numaralı kaynak bağlantılarını korur. UTC biçimindeki `retrieved_at` alanı KorsanMCP’nin yanıtı ne zaman aldığını gösterir. Bilginin güncelliğini kaynak tarihlerinden kontrol et.
-
-```json
-{"prompt":"Chrome ve Firefox için belgelenmiş kurulum adımlarını karşılaştır.","deep":true,"hl":"tr","include_html":false}
-```
-
-Dönen `thread_id` ile `korsan_reply` üzerinden devam et. Dil, araştırma derinliği ve HTML ayarı konuşmada korunur. Yeni bir değer gönderdiğinde ayar o konuşma için güncellenir.
-
-### Görseli metin olarak inceleme
-
-`korsan_web` aracına yerel görselin yolunu ve neyi incelemesini istediğini ver. KorsanMCP’nin Google AI Mode motoru görseli okuyup istemcinin kullanabileceği bir metin döndürür. `include_html: false` ile yanıtı, kaynakları ve görsel bağlantılarını içeren kısa çıktı alabilirsin.
-
-```json
-{"prompt":"Hata mesajını yazıya dök ve ekranda nerede olduğunu tarif et.","images":["C:/Proje/ekran-goruntusu.png"],"hl":"tr","include_html":false}
-```
-
-### İstemci talimatları
-
-KorsanMCP, istemci bağlandığında ve araçları listelediğinde bu kullanım alanlarını bildirir. Aynı yönlendirmeyi istemcinin talimat dosyasına eklemek için `korsan-mcp setup instructions` komutunun Markdown çıktısını kullan. Depo kopyasında `node mcp/server.mjs setup instructions` komutunu çalıştır.
-
-## Yapılandırma
-
-| Değişken | Varsayılan | Açıklama |
-|---|---|---|
-| `KORSAN_MCP_PORT` | `8790` | Tek köprü portu (MCP + eklenti) |
-| `KORSAN_MCP_HOME` | `~/.korsan-mcp` | Thread kayıtları (`threads.json`) |
-| `KORSAN_CLAUDE_MODEL` | `claude-sonnet-5-5` | Claude model kimliği |
-
-## Kaldırma
-
-Linux / macOS: `sh scripts/uninstall.sh`  
-Windows: `powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1`
-
-## Lisans
-
-GPL-3.0. Ayrıntılar: [LICENSE](LICENSE).
+[Elle kurulum ve yardım](docs/guide.tr.md) · [Eklentileri indir](https://github.com/KorsanProject/KorsanMCP/releases) · [Lisans](LICENSE)

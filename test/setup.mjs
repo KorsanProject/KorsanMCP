@@ -46,6 +46,20 @@ test("setup instructions prints the web and image routing rules", async (context
   assert.match(instructions, /include_html: false/);
 });
 
+test("setup extension reports the exact folder and manifest for the browser chooser", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  assert.equal(await runSetup(["extension", "--json"]), 0);
+  assert.equal(log.mock.callCount(), 1);
+  const [output] = log.mock.calls[0].arguments;
+  const plan = JSON.parse(output);
+  const directory = path.join(path.dirname(server), "..", "extension");
+  assert.equal(plan.directory, directory);
+  assert.equal(plan.manifest, path.join(directory, "manifest.json"));
+  assert.equal(plan.page, "chrome://extensions/");
+  const manifest = JSON.parse(await readFile(plan.manifest, "utf8"));
+  assert.equal(plan.name, manifest.name);
+});
+
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {
   const file = await configFile(context, "profile with spaces.json");
   const original = {

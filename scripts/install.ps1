@@ -45,7 +45,7 @@ function Fail([string]$Message) { throw $Message }
 
 if ($ConfigureClient -and -not $Client) { Fail "-ConfigureClient requires -Client." }
 
-function Open-ChromeExtensionSetup([string]$ExtensionPath) {
+function Open-ChromeExtensionSetup([string]$ServerPath, [string]$ExtensionPath) {
     try {
         Set-Clipboard -Value $ExtensionPath -ErrorAction Stop
         Write-Host "Extension folder copied to the clipboard."
@@ -53,22 +53,10 @@ function Open-ChromeExtensionSetup([string]$ExtensionPath) {
         Write-Warning "Clipboard unavailable. Use the extension folder shown above."
     }
 
-    $roots = @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})
-    $chrome = $roots | Where-Object { $_ } | ForEach-Object {
-        Join-Path $_ "Google\Chrome\Application\chrome.exe"
-    } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-
-    if ($chrome) {
-        try {
-            Start-Process -FilePath $chrome -ArgumentList "chrome://extensions/"
-        } catch {
-            Write-Warning "Could not open Chrome. Open chrome://extensions/ manually."
-        }
-    } else {
-        Write-Warning "Chrome was not found in its standard install locations. Open chrome://extensions/ manually."
+    & node $ServerPath setup extension --open
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Open chrome://extensions/ and load the extension folder shown above."
     }
-    Write-Host "Turn on Developer mode, click Load unpacked, paste the extension folder path and select the folder."
-    Write-Host "For an existing installation from this folder, click Reload on the KorsanMCP card."
 }
 
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -150,7 +138,7 @@ try {
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     $stage = Join-Path $InstallDir (".app-stage-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage | Out-Null
-    foreach ($item in @("mcp", "shared", "extension", "bin", "package.json", "README.md", "README.tr.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md")) {
+    foreach ($item in @("mcp", "shared", "extension", "bin", "package.json", "README.md", "README.tr.md", "INSTALL.md", "docs", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md")) {
         $from = Join-Path $sourceRoot $item
         if (Test-Path -LiteralPath $from) {
             Copy-Item -LiteralPath $from -Destination (Join-Path $stage $item) -Recurse -Force
@@ -163,7 +151,7 @@ try {
     }
     $package = Get-Content -LiteralPath (Join-Path $stage "package.json") -Raw | ConvertFrom-Json
     if ($Client) {
-        if ($Client.StartsWith("-") -or $Client -in @("doctor", "instructions")) { Fail "Invalid client profile: $Client" }
+        if ($Client.StartsWith("-") -or $Client -in @("doctor", "extension", "instructions")) { Fail "Invalid client profile: $Client" }
         if (!(Test-Path -LiteralPath (Join-Path $stage "mcp\setup.mjs") -PathType Leaf)) {
             Fail "This source version has no client setup command."
         }
@@ -214,7 +202,7 @@ try {
     Write-Host "  Extension: $extensionPath"
     Write-Host "  Launcher:  $launcher"
     if ($OpenExtensionSetup) {
-        Open-ChromeExtensionSetup -ExtensionPath $extensionPath
+        Open-ChromeExtensionSetup -ServerPath $serverPath -ExtensionPath $extensionPath
     } else {
         Write-Host "Load the extension via chrome://extensions, Developer mode, Load unpacked."
     }

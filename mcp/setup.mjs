@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -195,12 +196,76 @@ export async function writeClientConfig(name, target) {
   return { file, changed: true, backup };
 }
 
-async function doctor() {
+function launchBrowser(command, args, waitForExit = false) {
+  return new Promise((resolve) => {
+    const browser = spawn(command, args, { detached: !waitForExit, stdio: "ignore" });
+    browser.once("error", () => resolve(false));
+    if (waitForExit) {
+      browser.once("exit", (code) => resolve(code === 0));
+    } else {
+      browser.once("spawn", () => {
+        browser.unref();
+        resolve(true);
+      });
+    }
+  });
+}
+
+async function openExtensionPage(page) {
+  if (process.platform === "darwin") {
+    return await launchBrowser("/usr/bin/open", ["-a", "Google Chrome", page], true)
+      || await launchBrowser("/usr/bin/open", ["-a", "Chromium", page], true);
+  }
+  if (process.platform === "win32") {
+    const roots = [process.env.LOCALAPPDATA, process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean);
+    for (const root of roots) {
+      const chrome = path.join(root, "Google", "Chrome", "Application", "chrome.exe");
+      if (await launchBrowser(chrome, [page])) return true;
+    }
+  }
+  if (process.platform === "linux" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
+    for (const chrome of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]) {
+      if (await launchBrowser(chrome, [page])) return true;
+    }
+  }
+  return false;
+}
+
+async function extensionSetup(option) {
+  const manifest = path.join(EXTENSION, "manifest.json");
+  const { name } = JSON.parse(await readFile(manifest, "utf8"));
+  const page = "chrome://extensions/";
+  if (option === "--json") {
+    console.log(JSON.stringify({ name, directory: EXTENSION, manifest, page }, null, 2));
+    return 0;
+  }
+  console.log("Extension folder: " + EXTENSION);
+  console.log("In " + page + ", enable Developer mode, click Load unpacked, and select that folder.");
+  console.log("If " + name + " is already loaded from this folder, click Reload on its card.");
+  if (option === "--open" && !(await openExtensionPage(page))) {
+    console.error("Could not open a local Chrome window. Open " + page + " in your browser.");
+    return 1;
+  }
+  return 0;
+}
+
+async function doctor(json) {
+  const address = "http://" + HOST + ":" + PORT + "/health";
+  const health = await readBridgeHealth();
+  if (json) {
+    const report = {
+      bridge_address: address,
+      bridge_running: Boolean(health),
+      extension_connected: health?.extension === true,
+      server_path: SERVER,
+      extension_path: EXTENSION,
+    };
+    console.log(JSON.stringify(report, null, 2));
+    return report.extension_connected ? 0 : 1;
+  }
   console.log("Node " + process.versions.node + " at " + process.execPath);
   console.log("Server " + SERVER);
   console.log("Extension " + EXTENSION);
-  const address = "http://" + HOST + ":" + PORT + "/health";
-  const health = await readBridgeHealth();
   if (!health) {
     console.error("Bridge unavailable at " + address + ". Start KorsanMCP from an MCP client and check the configured port.");
     return 1;
@@ -221,10 +286,12 @@ export async function runSetup(args) {
         "Usage: korsan-mcp setup --list",
         "       korsan-mcp setup CLIENT",
         "       korsan-mcp setup CLIENT --write [FILE]",
+        "       korsan-mcp setup extension [--open | --json]",
         "       korsan-mcp setup instructions",
-        "       korsan-mcp setup doctor",
+        "       korsan-mcp setup doctor [--json]",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
+        "Use setup extension to find the extension folder or open Chrome's extension page.",
         "Use setup instructions to print a Markdown block for your client's instruction file.",
         "Load the Chrome extension from " + EXTENSION,
       ].join("\n"));
@@ -236,7 +303,12 @@ export async function runSetup(args) {
       }
       return 0;
     }
-    if (args.length === 1 && name === "doctor") return await doctor();
+    if (name === "extension" && args.length <= 2 && [undefined, "--open", "--json"].includes(option)) {
+      return await extensionSetup(option);
+    }
+    if (name === "doctor" && args.length <= 2 && [undefined, "--json"].includes(option)) {
+      return await doctor(option === "--json");
+    }
     if (args.length === 1 && name === "instructions") {
       console.log(["## KorsanMCP for current facts and images", "", ...WEB_TOOL_ROUTING.map((rule) => "- " + rule)].join("\n"));
       return 0;

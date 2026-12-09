@@ -7,6 +7,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- Add commands for agents to find the installed extension, open Chrome's extension page, and read the bridge status as JSON.
+- Let the Linux and macOS installer configure a selected MCP client and open browser extension setup.
+
+### Changed
+
+- Start each README with a copyable prompt for a local AI agent and move detailed instructions into separate guides.
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
