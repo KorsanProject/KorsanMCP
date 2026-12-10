@@ -7,7 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
-## [2.4.2] - 2026-12-10
+## [2.5.0] - 2026-12-10
+
+### Added
+
+- Add shared-folder PC file tools and an optional authenticated Streamable HTTP listener on loopback.
+- Add local diagnostic jobs and opt-in desktop tools for Windows, macOS, and Linux.
 
 ### Changed
 
@@ -131,7 +136,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
-[2.4.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.2
+[2.5.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.5.0
 [2.4.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.1
 [2.3.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.2
 [2.3.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.1

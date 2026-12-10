@@ -31,4 +31,8 @@ Keep your signed-in browser open. Quick setup picks the Chromium or Firefox buil
 
 > Use KorsanMCP to check the latest Node.js release and give me the source.
 
+## PC bridge
+
+Use the `pc_` tools to work with a shared folder on Windows, macOS, or Linux. Stdio is the default transport. An optional authenticated Streamable HTTP endpoint serves the file tools on loopback. Local stdio sessions can also opt into desktop capture and input. [PC bridge setup](docs/guide.md#pc-bridge)
+
 [Manual setup and help](docs/guide.md) · [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases) · [License](LICENSE)

@@ -10,6 +10,7 @@ import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
 import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
 import { activeClients } from "./lib/active-client.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
+import { childEnv } from "./lib/child-env.mjs";
 import { BROWSERS, EXTENSION_DIR as EXTENSION, browserSelection, extensionPlan, runBrowserSetup, selectBrowser } from "./lib/browser-setup.mjs";
 
 const SERVER = fileURLToPath(new URL("./server.mjs", import.meta.url));
@@ -210,9 +211,11 @@ export async function writeClientConfig(name, target) {
 }
 
 function runCodexMcp(args) {
+  const env = childEnv();
+  if (process.env.CODEX_HOME) env.CODEX_HOME = process.env.CODEX_HOME;
   return new Promise((resolve) => {
     try {
-      execFile(CODEX_CLI, ["mcp", ...args], { timeout: 5000, windowsHide: true, maxBuffer: 131072 },
+      execFile(CODEX_CLI, ["mcp", ...args], { timeout: 5000, windowsHide: true, maxBuffer: 131072, env },
         (error, stdout, stderr) => resolve({ error, stdout, stderr }));
     } catch (error) {
       resolve({ error });

@@ -148,6 +148,34 @@ Give `korsan_web` a local image path and ask a specific question. KorsanMCP's Go
 
 KorsanMCP advertises these tool choices when the client connects and lists its tools. To include the same guidance in your client's instruction file, copy the Markdown from `korsan-mcp setup instructions`. From a checkout, run `node mcp/server.mjs setup instructions`.
 
+## PC bridge
+
+Stdio remains the default transport for existing MCP clients. Set `KORSAN_PC_ROOT` in the server environment to select a shared folder. The default is `KorsanMCP/shared` in your home directory. Tool paths are relative to this folder. The bridge rejects paths outside it and skips links, `.trash`, and audit folders in listings and search results.
+
+| Tools | Behavior |
+| --- | --- |
+| `pc_list_files`, `pc_search_files`, `pc_read_file`, `pc_read_image`, `pc_read_binary` | Search names or read UTF-8 text up to 200 KB, raster images up to 8 MB, and base64 data up to 4 MB. |
+| `pc_write_file`, `pc_append_file`, `pc_mkdir`, `pc_move_file`, `pc_delete_file` | Write or append up to 1 MB per call. Deletion returns a `trash_path` inside the shared folder. Move the entry back with your file manager to recover it. |
+| `pc_run_command`, `pc_run_background`, `pc_job_status`, `pc_job_kill` | Local stdio diagnostics. Pass `["--version"]` to an installed allowlisted program or `["--check", "file.js"]` to Node. Jobs run from the shared folder with a filtered environment, a timeout of up to 600 seconds, and bounded output in memory. |
+
+PC calls append metadata to `logs/audit.jsonl`. Each `pc_type_text` record contains the character count.
+
+### Desktop tools
+
+Set `KORSAN_PC_DESKTOP=1` in a local stdio client's environment. The desktop tools are `pc_screenshot`, `pc_mouse_move`, `pc_mouse_click`, `pc_type_text`, and `pc_key_press`. Use unscaled desktop coordinates for pointer actions. Screenshots include the image dimensions and the source dimensions.
+
+| Platform | Desktop requirements |
+| --- | --- |
+| Windows | Use an interactive session with Windows PowerShell 5.1. The screenshot shows the cursor with a red crosshair. Text entry uses the clipboard and Ctrl+V. |
+| macOS | Grant Screen & System Audio Recording for capture and Accessibility for input. Text entry uses the clipboard and Command+V. [Apple screen recording settings](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac) · [Apple Accessibility settings](https://support.apple.com/guide/mac-help/mh43185/mac) |
+| Linux | Use ImageMagick for X11 screenshots and `xdotool` for X11 input. Compatible Wayland compositors can capture with `grim` and resize with ImageMagick. [xdotool manual](https://man.archlinux.org/man/xdotool.1.en) |
+
+### Optional Streamable HTTP
+
+Set `KORSAN_HTTP_PORT` and `KORSAN_HTTP_TOKEN` to enable a stateless JSON endpoint on `127.0.0.1`. Use a random token of 32 to 128 base64url characters. Generate one with `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`. Launch `node mcp/server.mjs --daemon` from a checkout for a standalone listener.
+
+Point a local MCP client at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`. A client that needs the token in the local URL can use `/mcp/<token>`. `GET /health` reports listener health. The HTTP tool list contains the shared-folder file tools. [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
 ## Configuration
 
 | Variable | Default | Description |

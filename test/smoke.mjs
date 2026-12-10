@@ -19,6 +19,12 @@ const occupiedPort = http.createServer((_req, res) => res.writeHead(404).end());
 occupiedPort.listen(0, "127.0.0.1");
 await once(occupiedPort, "listening");
 const PORT = occupiedPort.address().port;
+const httpPortProbe = http.createServer();
+httpPortProbe.listen(0, "127.0.0.1");
+await once(httpPortProbe, "listening");
+const HTTP_PORT = httpPortProbe.address().port;
+await new Promise((resolve) => httpPortProbe.close(resolve));
+const HTTP_TOKEN = crypto.randomBytes(32).toString("base64url");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "korsan-test-"));
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
@@ -202,7 +208,14 @@ check("Google AI encodes inline images without duplicating the data URL", async 
 // 2. Boot the real MCP server and a fake extension, then drive every tool.
 // ---------------------------------------------------------------------------
 const child = spawn(process.execPath, [path.join(root, "mcp", "server.mjs")], {
-  env: { ...process.env, KORSAN_MCP_PORT: String(PORT), KORSAN_MCP_HOME: home },
+  env: {
+    ...process.env,
+    KORSAN_MCP_PORT: String(PORT),
+    KORSAN_MCP_HOME: home,
+    KORSAN_PC_ROOT: path.join(home, "shared"),
+    KORSAN_HTTP_PORT: String(HTTP_PORT),
+    KORSAN_HTTP_TOKEN: HTTP_TOKEN,
+  },
   stdio: ["pipe", "pipe", "pipe"],
 });
 
@@ -472,7 +485,7 @@ check("MCP handshake announces korsan-mcp", async () => {
 check("tools/list exposes the merged tool surface", async () => {
   const listed = await rpc("tools/list", {});
   const names = listed.tools.map((item) => item.name).sort();
-  assert.deepEqual(names, [
+  assert.deepEqual(names.filter(name => name.startsWith("korsan_")), [
     "korsan_agent",
     "korsan_image",
     "korsan_models",
@@ -483,6 +496,7 @@ check("tools/list exposes the merged tool surface", async () => {
     "korsan_unblock",
     "korsan_web",
   ]);
+  for (const name of ["pc_list_files", "pc_run_background", "pc_screenshot"]) assert.ok(names.includes(name));
   const prompt = listed.tools.find((item) => item.name === "korsan_prompt");
   assert.ok(prompt.inputSchema.properties.attachments, "korsan_prompt must accept attachments");
   assert.ok(prompt.inputSchema.properties.contract.enum.includes("code"), "contract must include code");
@@ -490,6 +504,40 @@ check("tools/list exposes the merged tool surface", async () => {
   assert.match(web.description, /current facts/);
   assert.match(web.description, /returns text for models that cannot view images/);
   assert.match(web.inputSchema.properties.images.description, /explain in text/);
+});
+
+check("PC HTTP requires a token and exposes only scoped file tools", async () => {
+  const target = "http://127.0.0.1:" + HTTP_PORT;
+  const post = (endpoint, method, params, headers = {}, id = 1) => fetch(target + endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", ...(id === null ? {} : { id }), method, params }),
+  });
+  const bearer = { Authorization: "Bearer " + HTTP_TOKEN };
+  const health = await fetch(target + "/health");
+  assert.equal(health.status, 200);
+  assert.equal((await post("/mcp", "tools/list")).status, 401);
+  assert.equal((await post("/mcp/wrong-token", "tools/list")).status, 401);
+  assert.equal((await post("/mcp", "tools/list", {}, { ...bearer, Origin: "https://example.org" })).status, 403);
+  const initResponse = await post("/mcp", "initialize", { protocolVersion: "2025-06-18" }, bearer);
+  assert.equal(initResponse.status, 200);
+  assert.equal(initResponse.headers.get("mcp-session-id"), null);
+  assert.equal((await initResponse.json()).result.protocolVersion, "2025-06-18");
+  assert.equal((await post("/mcp", "notifications/initialized", {}, bearer, null)).status, 202);
+  const listResponse = await post("/mcp/" + HTTP_TOKEN, "tools/list");
+  const names = (await listResponse.json()).result.tools.map(tool => tool.name).sort();
+  assert.deepEqual(names, [
+    "pc_append_file", "pc_delete_file", "pc_list_files", "pc_mkdir", "pc_move_file",
+    "pc_read_binary", "pc_read_file", "pc_read_image", "pc_search_files", "pc_write_file",
+  ]);
+  for (const name of ["pc_run_command", "pc_screenshot", "korsan_image", "__proto__"]) {
+    const response = await post("/mcp", "tools/call", { name }, bearer);
+    assert.equal((await response.json()).error.code, -32602);
+  }
+  const written = await post("/mcp", "tools/call", { name: "pc_write_file", arguments: { path: "http.txt", content: "hello" } }, bearer);
+  assert.equal((await written.json()).result.structuredContent.path, "http.txt");
+  const result = await rpc("tools/call", { name: "pc_read_file", arguments: { path: "http.txt" } });
+  assert.equal(result.content[0].text, "hello");
 });
 
 let claudeThread = null;

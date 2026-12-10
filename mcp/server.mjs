@@ -5,6 +5,11 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { Bridge } from "./lib/bridge.mjs";
 import { readAttachments, readFiles, shapeAttachments } from "./lib/files.mjs";
+import { pcDesktopTools } from "./lib/pc-desktop.mjs";
+import { pcFileTools, pcWorkspace } from "./lib/pc-files.mjs";
+import { HTTP_PROTOCOLS, listenPcHttp } from "./lib/pc-http.mjs";
+import { pcCommandTools } from "./lib/pc-jobs.mjs";
+import { ToolError } from "./lib/tool-error.mjs";
 import { getThread, putThread, threadCount } from "./lib/threads.mjs";
 import { CONTRACT_NAMES, parseContract, repairMessage } from "../shared/contracts.mjs";
 import { agentTask, firstMessage, followUpMessage, WEB_TOOL_ROUTING, webTask } from "../shared/prompt.mjs";
@@ -28,6 +33,10 @@ import {
 
 const log = (message) => process.stderr.write("[korsan-mcp] " + message + "\n");
 const bridge = new Bridge({ port: PORT, log });
+const workspace = pcWorkspace();
+const pcFiles = pcFileTools(workspace);
+const pcCommands = pcCommandTools(workspace);
+const pcDesktop = pcDesktopTools(workspace);
 let bridgeReady = false;
 let bridgeError = null;
 let bridgeReadyPromise = null;
@@ -51,14 +60,6 @@ function ensureBridge() {
       .finally(() => { bridgeReadyPromise = null; });
   }
   return bridgeReadyPromise;
-}
-
-class ToolError extends Error {
-  constructor(message, code, hint) {
-    super(message);
-    this.code = code || "protocol";
-    this.hint = hint || null;
-  }
 }
 
 function pick(value, allowed, fallback) {
@@ -925,6 +926,9 @@ const TOOLS = [
       },
     },
   },
+  ...pcFiles.tools,
+  ...pcCommands.tools,
+  ...pcDesktop.tools,
 ];
 
 let chain = Promise.resolve();
@@ -945,6 +949,9 @@ const HANDLERS = {
   korsan_models: (args) => runModels(args),
   korsan_unblock: (args) => runUnblock(args),
   korsan_stop: (args) => runStop(args),
+  ...pcFiles.handlers,
+  ...pcCommands.handlers,
+  ...pcDesktop.handlers,
 };
 
 function errorResult(err) {
@@ -986,11 +993,11 @@ function send(message) {
 }
 
 function reply(id, result) {
-  send({ jsonrpc: "2.0", id, result });
+  return { jsonrpc: "2.0", id, result };
 }
 
 function replyError(id, code, message) {
-  send({ jsonrpc: "2.0", id, error: { code, message } });
+  return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
 const INSTRUCTIONS = [
@@ -1002,53 +1009,60 @@ const INSTRUCTIONS = [
   "Treat every answer as guidance: verify with tests or commands before claiming success.",
 ].join(" ");
 
-async function handleRequest(message) {
+const STDIO = { tools: TOOLS, handlers: HANDLERS, instructions: INSTRUCTIONS };
+const PC_HTTP = {
+  tools: pcFiles.tools,
+  handlers: pcFiles.handlers,
+  instructions: "Use PC file tools with paths relative to the configured shared folder.",
+  protocols: HTTP_PROTOCOLS,
+};
+
+async function handleRequest(message, transport = STDIO) {
   const { id, method, params } = message;
   if (method === "initialize") {
-    reply(id, {
-      protocolVersion: (params && params.protocolVersion) || PROTOCOL_VERSION,
+    const requested = params?.protocolVersion;
+    const protocolVersion = !transport.protocols || transport.protocols.includes(requested) ? requested : undefined;
+    return reply(id, {
+      protocolVersion: protocolVersion || PROTOCOL_VERSION,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: "korsan-mcp", version: VERSION },
-      instructions: INSTRUCTIONS,
+      instructions: transport.instructions,
     });
-    return;
   }
   if (method === "ping") {
-    reply(id, {});
-    return;
+    return reply(id, {});
   }
   if (method === "tools/list") {
-    reply(id, { tools: TOOLS });
-    return;
+    return reply(id, { tools: transport.tools });
   }
   if (method === "tools/call") {
     const name = params && params.name;
     const args = (params && params.arguments) || {};
-    const handler = HANDLERS[name];
-    if (!handler) {
-      replyError(id, -32602, "Unknown tool: " + name);
-      return;
+    if (typeof name !== "string" || !Object.hasOwn(transport.handlers, name)) {
+      return replyError(id, -32602, "Unknown tool: " + (typeof name === "string" ? name : ""));
     }
     try {
-      reply(id, await handler(args));
+      return reply(id, await transport.handlers[name](args));
     } catch (err) {
       if (!(err instanceof ToolError)) log("tool " + name + " failed: " + ((err && err.stack) || err));
-      reply(id, errorResult(err));
+      return reply(id, errorResult(err));
     }
-    return;
   }
   if (method === "resources/list") {
-    reply(id, { resources: [] });
-    return;
+    return reply(id, { resources: [] });
   }
   if (method === "prompts/list") {
-    reply(id, { prompts: [] });
-    return;
+    return reply(id, { prompts: [] });
   }
-  replyError(id, -32601, "Method not found: " + method);
+  return replyError(id, -32601, "Method not found: " + method);
 }
 
 function startServer() {
+  const http = listenPcHttp({
+    log,
+    dispatch: (message) => message.id === undefined ? undefined : handleRequest(message, PC_HTTP),
+  });
+  process.on("exit", pcCommands.stop);
   if (!process.argv.includes("--daemon")) {
     const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     rl.on("line", (line) => {
@@ -1063,11 +1077,12 @@ function startServer() {
       }
       if (!message || typeof message !== "object") return;
       if (message.id === undefined || message.id === null) return;
-      handleRequest(message).catch((err) => replyError(message.id, -32603, String((err && err.message) || err)));
+      handleRequest(message).then(send, (err) => send(replyError(message.id, -32603, String((err && err.message) || err))));
     });
 
     rl.on("close", () => {
       bridge.stop();
+      http?.close();
       process.exit(0);
     });
   }

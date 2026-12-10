@@ -4,6 +4,7 @@ import { access, cp, mkdtemp, readFile, readdir, readlink, rename, rm, writeFile
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { childEnv } from "./child-env.mjs";
 
 export const EXTENSION_DIR = fileURLToPath(new URL("../../extension", import.meta.url));
 
@@ -120,7 +121,7 @@ async function readCommand(command, args, timeout = 1500, chooseWindow) {
   const output = await new Promise((resolve) => {
     let child;
     try {
-      child = execFile(command, args, { timeout, windowsHide: true, maxBuffer: 131072 }, (err, stdout) => {
+      child = execFile(command, args, { timeout, windowsHide: true, maxBuffer: 131072, env: childEnv({ desktop: true }) }, (err, stdout) => {
         resolve(err ? "" : stdout.trim());
       });
     } catch {
