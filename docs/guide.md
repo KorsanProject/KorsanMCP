@@ -116,10 +116,11 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 
 | Tool | Purpose |
 |---|---|
-| `korsan_prompt` | Main tool. Claude (Qwen fallback) for plan/review/code |
+| `korsan_consult` | Get a second opinion with a question and optional context. Set `need` to `web` for current sources. |
+| `korsan_prompt` | Get a plan, review, or code with file context through Claude with Qwen fallback. |
 | `korsan_reply` | Continue a Claude, Qwen, or Google AI Mode thread with optional attachments |
 | `korsan_web` | Google AI Mode: current info, sources, images |
-| `korsan_agent` | Hark: agentic AI with VM/browser |
+| `korsan_agent` | Delegate a task to Hark’s browser or VM. Check `task_status` and evidence from the current request before reporting completion. |
 | `korsan_image` | Return image(s) as MCP image content (URL or local) |
 | `korsan_status` | Bridge + per-provider status |
 | `korsan_models` | Available model ids |

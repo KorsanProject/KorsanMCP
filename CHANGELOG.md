@@ -7,6 +7,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-10
+
+### Added
+
+- Add `korsan_consult` for short second opinions and source checks, with tool selection instructions for MCP clients.
+
+### Fixed
+
+- Match Hark replies to the current request and report blocked or unverified outcomes separately from provider connectivity.
+- Keep Hark chat history out of `korsan_status` and reject unsupported providers in `korsan_unblock`.
+
 ## [2.5.0] - 2026-12-10
 
 ### Added
@@ -136,6 +147,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.6.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.6.0
 [2.5.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.5.0
 [2.4.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.1
 [2.3.2]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.3.2

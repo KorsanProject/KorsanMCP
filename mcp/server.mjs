@@ -12,7 +12,7 @@ import { pcCommandTools } from "./lib/pc-jobs.mjs";
 import { ToolError } from "./lib/tool-error.mjs";
 import { getThread, putThread, threadCount } from "./lib/threads.mjs";
 import { CONTRACT_NAMES, parseContract, repairMessage } from "../shared/contracts.mjs";
-import { agentTask, firstMessage, followUpMessage, WEB_TOOL_ROUTING, webTask } from "../shared/prompt.mjs";
+import { agentTask, CLIENT_INSTRUCTIONS, firstMessage, followUpMessage, PC_FILE_ROUTING, WEB_TOOL_ROUTING, webTask } from "../shared/prompt.mjs";
 import {
   DEFAULTS,
   EFFORTS,
@@ -393,6 +393,18 @@ async function runPrompt(args) {
   });
 }
 
+async function runConsult({ task, context = "", need = "advice" }) {
+  if (typeof task !== "string" || !task.trim()) throw new ToolError("task is required");
+  if (typeof context !== "string") throw new ToolError("context must be text");
+  if (need === "web") {
+    const prompt = context.trim() ? task.trim() + "\n\n[CONTEXT]\n" + context.trim() : task;
+    return runWeb({ prompt, include_html: false, timeout_ms: DEFAULTS.webTimeoutMs });
+  }
+  if (need !== "advice") throw new ToolError("need must be advice or web");
+  const question = task.trim() + "\n\nGive a concise recommendation and one way to verify it.";
+  return runPrompt({ task: question, context, mode: "auto", contract: "none", web_search: false });
+}
+
 async function runReply(args) {
   const threadId = String(args.thread_id || "").trim();
   const message = String(args.message || "").trim();
@@ -544,8 +556,21 @@ async function runWeb(args) {
   };
 }
 
-// Hark: agentic assistant with its own sandboxed VM and internet access. Use it
-// when the task needs a real browser, a scratch machine, or files processed there.
+function redactMcpPathTokens(text) {
+  return text.replace(/((?:https?:\/\/)?[^\s/"'<>]+\/mcp\/)[A-Za-z0-9_-]{16,}/gi, "$1[redacted]");
+}
+
+function harkTaskOutcome(text) {
+  const marker = /(?:^|\r?\n)KORSAN_TASK_STATUS:[ \t]*(completed|blocked|partial)[ \t]*$/i.exec(text);
+  const answer = redactMcpPathTokens((marker ? text.slice(0, marker.index) : text).trim());
+  const forbidden = /\b(?:POST|GET)\s+[^\s"'<>]*\/mcp(?:\/[^\s"'<>]*)?\s*:\s*(?:HTTP\s+)?(?:403|Forbidden)\b/i.test(answer);
+  const reported = marker?.[1].toLowerCase();
+  if (forbidden || reported === "blocked") return { answer, status: "blocked", code: forbidden ? "hark_mcp_forbidden" : "hark_task_blocked" };
+  if (reported === "partial") return { answer, status: "partial" };
+  return { answer, status: reported === "completed" && answer ? "reported_complete" : "unverified" };
+}
+
+// Hark processes browser and file tasks in its own environment.
 async function runAgent(args) {
   const task = String(args.task || args.prompt || "").trim();
   if (!task) throw new ToolError("task is required");
@@ -568,17 +593,26 @@ async function runAgent(args) {
       timeoutMs: timeoutMs || null,
     }, timeoutMs ? timeoutMs + 30000 : 0);
   } catch (err) {
-    const wrapped = new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
-    if (err && err.detail) wrapped.detail = err.detail;
-    throw wrapped;
+    throw new ToolError(redactMcpPathTokens(String((err && err.message) || err)), (err && err.code) || "upstream");
   }
-  const answer = String(result.text || result.answer || "").trim();
+  const { answer, status, code } = harkTaskOutcome(String(result.text || result.answer || "").trim());
+  const report = {
+    blocked: "Hark task blocked. Report the failure from this request.",
+    partial: "Hark reports partial progress for this request.",
+    reported_complete: "Hark reports completion. Verify the result of this request before confirming success.",
+    unverified: "Hark task completion is unverified for this request.",
+  };
+  const failure = code ? errorResult(new ToolError(answer || report.blocked, code)) : null;
   const meta = { provider: "hark", model: MODELS.hark, mode: "agent", contract: "none", parsed: null, url: result.url };
   return {
-    content: [{ type: "text", text: answer + "\n\n" + footer(meta) }],
+    ...failure,
+    content: [{ type: "text", text: [report[status], answer, footer(meta)].filter(Boolean).join("\n\n") }],
     structuredContent: {
+      ...failure?.structuredContent,
       answer,
       provider: "hark",
+      task_status: status,
+      completion_verified: false,
       answer_source: result.answerSource || null,
       conversation_id: result.conversationId || args.conversation_id || null,
       message_id: result.messageId || null,
@@ -696,7 +730,16 @@ async function runStatus() {
     await Promise.all(Object.keys(PROVIDER_INFO).map(async (provider) => {
       try {
         const engine = await bridge.rpc(provider, "status", {}, 20000);
-        providers[provider] = engine && typeof engine === "object" ? engine : { raw: engine };
+        if (provider === "hark" && engine && typeof engine === "object") {
+          const keys = ["ok", "mode", "engineBuild", "origin", "apiBase", "connected", "loggedIn", "authError", "busy", "error", "code"];
+          providers.hark = Object.fromEntries(keys.flatMap(key => {
+            const value = engine[key];
+            if (typeof value === "string") return [[key, redactMcpPathTokens(value)]];
+            return typeof value === "boolean" || value === null ? [[key, value]] : [];
+          }));
+        } else {
+          providers[provider] = engine && typeof engine === "object" ? engine : { raw: engine };
+        }
       } catch (err) {
         providers[provider] = { error: String((err && err.message) || err), code: (err && err.code) || "upstream" };
       }
@@ -741,7 +784,10 @@ async function runModels(args) {
 }
 
 async function runUnblock(args) {
-  const provider = pick(args.provider, ["claude", "qwen"], "claude");
+  const provider = args.provider ?? "claude";
+  if (provider !== "claude" && provider !== "qwen") {
+    throw new ToolError("korsan_unblock supports Claude and Qwen browser checks.", "protocol");
+  }
   if (!(await ensureBridge())) throw new ToolError("The bridge is not running: " + (bridgeError || "starting up"), "no_extension");
   const result = await bridge.rpc(provider, "unblock", { url: args.url || "" }, 30000);
   if (!result || result.ok === false) {
@@ -767,6 +813,23 @@ async function runStop(args) {
 }
 
 const TOOLS = [
+  {
+    name: "korsan_consult",
+    title: "Get a second opinion or check current sources",
+    description: [
+      "Call this when you are stuck, unsure of the next step, or need an independent check. Send the goal in task and any errors or attempts in context.",
+      "The default asks Claude with Qwen fallback. Set need to web when the answer requires current sources. Continue with korsan_reply and the returned thread_id.",
+    ].join(" "),
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", minLength: 1, description: "The question or decision you need help with." },
+        context: { type: "string", description: "Relevant evidence, exact error, and what you already tried." },
+        need: { type: "string", enum: ["advice", "web"], default: "advice", description: "Use advice for a second opinion or web for current facts and sources." },
+      },
+      required: ["task"],
+    },
+  },
   {
     name: "korsan_prompt",
     title: "Ask the prompter what to do (Claude, Qwen fallback)",
@@ -806,7 +869,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        thread_id: { type: "string", description: "Thread id returned by korsan_prompt or korsan_web." },
+        thread_id: { type: "string", description: "Thread id returned by korsan_consult, korsan_prompt, or korsan_web." },
         message: { type: "string", minLength: 1, description: "What happened, the exact error, or the follow-up question." },
         context: { type: "string", description: "Extra state if needed." },
         files: { type: "array", items: { type: "string" }, description: "Extra files to inline as text context." },
@@ -833,7 +896,7 @@ const TOOLS = [
     description: [
       "Get a text answer, source URLs, and image links through the signed-in Google AI Mode session. The result includes `retrieved_at` in UTC.",
       ...WEB_TOOL_ROUTING,
-      "Use `deep: true` for thorough research.",
+      "Use `deep: true` for thorough research. Continue with `korsan_reply` and the returned `thread_id`.",
     ].join(" "),
     inputSchema: {
       type: "object",
@@ -857,7 +920,8 @@ const TOOLS = [
     description: [
       "Hand a task to Hark: an agentic assistant that works inside its own sandboxed computer/VM with real internet access, tools, and file handling.",
       "Use it when the task needs something a text model cannot do: open and inspect real sites, run something in a scratch machine, download/convert files, or complete a multi-step web workflow.",
-      "Attach local files with `attachments`; they are uploaded to Hark before the message is sent. Returns the final answer plus the Hark conversation id for follow-ups.",
+      "Attach local files with `attachments` to send them to Hark. Use local PC Bridge tools for tasks on the user’s desktop.",
+      "Use the returned task_status and evidence for this request. Report blocked or partial work accurately. A completed provider reply represents Hark’s report and requires verification before a success claim.",
       "Do not use it for ordinary planning or code review; korsan_prompt is faster and cheaper.",
     ].join(" "),
     inputSchema: {
@@ -889,7 +953,7 @@ const TOOLS = [
   {
     name: "korsan_status",
     title: "Connection and provider status",
-    description: "Check the bridge, the extension, and each provider (Claude, Qwen, Hark, Google AI): connection, login, busy state, last error, and thread count. Call this before blaming a provider for a failure.",
+    description: "Check provider connections, sign-in, and busy state. Use the result of the current action to determine whether a task completed.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -906,7 +970,7 @@ const TOOLS = [
   {
     name: "korsan_unblock",
     title: "Recover from a captcha / browser check",
-    description: "After a `risk` error, ask the extension to refresh an already-open tab for that provider so the check can renew. It never opens a tab; if none is open it returns instructions. Pass the captcha_url from the failed call when you have it, then retry.",
+    description: "After a Claude or Qwen `risk` error, refresh that provider’s open tab for its browser check. Pass captcha_url from the same failed provider if available.",
     inputSchema: {
       type: "object",
       properties: {
@@ -940,6 +1004,7 @@ function serial(task) {
 }
 
 const HANDLERS = {
+  korsan_consult: (args) => serial(() => runConsult(args)),
   korsan_prompt: (args) => serial(() => runPrompt(args)),
   korsan_reply: (args) => serial(() => runReply(args)),
   korsan_web: (args) => serial(() => runWeb(args)),
@@ -1000,20 +1065,11 @@ function replyError(id, code, message) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
-const INSTRUCTIONS = [
-  "KorsanMCP connects four providers through the user's signed-in browser sessions without separate API keys.",
-  ...WEB_TOOL_ROUTING,
-  "Use korsan_prompt for an independent plan, review, or debugging advice from Claude Sonnet 5.5. Qwen4-Max is the automatic fallback when Claude is unavailable, and the footer says which provider answered.",
-  "Send file paths in `files` for inline context and in `attachments` for a real upload. To get working code back, pass the source file in `attachments` and contract:'code'.",
-  "Use korsan_image to return MCP image content for models with vision. Use korsan_agent when the task needs a real browser, a scratch VM, or multi-step web work.",
-  "Treat every answer as guidance: verify with tests or commands before claiming success.",
-].join(" ");
-
-const STDIO = { tools: TOOLS, handlers: HANDLERS, instructions: INSTRUCTIONS };
+const STDIO = { tools: TOOLS, handlers: HANDLERS, instructions: CLIENT_INSTRUCTIONS };
 const PC_HTTP = {
   tools: pcFiles.tools,
   handlers: pcFiles.handlers,
-  instructions: "Use PC file tools with paths relative to the configured shared folder.",
+  instructions: PC_FILE_ROUTING,
   protocols: HTTP_PROTOCOLS,
 };
 

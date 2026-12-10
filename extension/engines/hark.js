@@ -24,29 +24,24 @@
  * Answer extraction rules:
  *   - key messages by patch id, not just value.id
  *   - never clear an already-seen non-empty assistant content with empty content
- *   - preserve the last non-empty assistant content per message and globally
+ *   - preserve the last non-empty assistant content for each message
+ *   - select only messages tied to the current request or its response id
  *   - merge narration_update instead of dropping it
  *   - do NOT finish on message_update.isStreaming=false when answer is still
  *     empty; wait for content, then fall back to GET /api/messages/history
  */
 
-const HARK_ENGINE_BUILD = 'hark-await-final-1';
+const HARK_ENGINE_BUILD = 'hark-await-final-2';
 const HARK_ORIGIN = 'https://hark.com';
 const HARK_API_BASE = `${HARK_ORIGIN}/api`;
 const HARK_NO_MSG_MARKER = '^)!<NO_MSG>';
-const HARK_MAX_RAW_EVENTS = 60;
 
 let harkBusy = false;
 let harkStopRequested = false;
 let harkAbort = null;
-let harkLast = null;
 let harkCurrentConversationId = null;
 let harkActiveEventSource = null;
 let harkActiveFinish = null;
-let harkLastPatch = null;
-let harkLastAssistant = null;
-let harkLastNarration = null;
-let harkLastEvents = [];
 
 function harkTimezone() {
   try {
@@ -187,28 +182,34 @@ function harkHistoryMessages(json) {
   return out;
 }
 
-async function harkAnswerFromHistory(conversationId, preferredIds = [], signal = null) {
+function harkMessageId(message) {
+  return String(message.id || message.messageId || message.message_id || '');
+}
+
+function harkMatchesRequest(message, requestId, responseIds) {
+  if (!harkIsAssistant(message)) return false;
+  return responseIds.includes(harkMessageId(message)) || Boolean(requestId && (
+    String(message.triggeredByMessageId || '') === requestId ||
+    (Array.isArray(message.answersMessageIds) && message.answersMessageIds.map(String).includes(requestId))
+  ));
+}
+
+async function harkAnswerFromHistory(conversationId, requestId, responseIds, finalId, signal) {
   try {
     const json = await harkFetchJson(
       `${HARK_API_BASE}/messages/history?${new URLSearchParams({ conversationId: String(conversationId), v: '2' }).toString()}`,
       { signal },
     );
-    const list = harkHistoryMessages(json);
-    const preferred = new Set(preferredIds.filter(Boolean).map(String));
-    // Prefer an assistant message matching one of our known ids.
-    for (const id of preferred) {
-      const hit = list.find((m) => harkIsAssistant(m) && String(m.id || m.messageId || m.message_id || '') === id && harkMessageContent(m).trim());
-      if (hit) return harkMessageContent(hit);
-    }
-    // Otherwise the last assistant message with non-empty text.
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      const m = list[i];
-      if (harkIsAssistant(m) && harkMessageContent(m).trim()) return harkMessageContent(m);
-    }
+    const matching = harkHistoryMessages(json).filter((message) =>
+      harkMatchesRequest(message, requestId, responseIds) &&
+      (!finalId || harkMessageId(message) === finalId) &&
+      harkMessageContent(message).trim(),
+    );
+    return matching.find(message => responseIds.includes(harkMessageId(message))) || matching.at(-1) || null;
   } catch {
     // Fallback is best-effort; the sync stream result stands.
   }
-  return '';
+  return null;
 }
 
 function harkBase64ToUint8(base64) {
@@ -321,24 +322,15 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
     }).toString()}`;
 
     const messages = new Map();
-    const initialIds = new Set();
+    const requests = new Map();
     const preservedById = new Map(); // id -> last non-empty assistant content seen
-    let preservedGlobal = ''; // last non-empty assistant content seen (any id)
-    let preservedGlobalId = null;
     let narrationState = null;
-    let snapshotDone = false; // only preserve content seen after the snapshot
 
     function rememberAssistant(id, message) {
-      // Always track for diagnostics, but only preserve answer candidates
-      // that aren't part of the initial snapshot.
-      harkLastAssistant = harkIsAssistant(message) ? message : harkLastAssistant;
       if (!harkIsAssistant(message)) return;
       const value = harkMessageContent(message);
       if (!value.trim()) return;
-      if (id && initialIds.has(String(id))) return; // never preserve pre-existing snapshot content
-      if (id) preservedById.set(String(id), value);
-      preservedGlobal = value;
-      preservedGlobalId = id ? String(id) : preservedGlobalId;
+      preservedById.set(id, value);
     }
 
     function mergeMessage(id, message) {
@@ -346,7 +338,7 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
       const key = String(id || message.id || message.messageId || message.message_id || '');
       if (!key) return;
       const previous = messages.get(key) || {};
-      const merged = { ...previous, ...message, id: message.id || previous.id || key };
+      const merged = { ...previous, ...message, id: key };
       // Never let an explicit empty content wipe previously seen non-empty content.
       if (
         Object.prototype.hasOwnProperty.call(message, 'content') &&
@@ -375,24 +367,20 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
         if (!message || typeof message !== 'object') continue;
         const id = String(key || message.id || message.messageId || '');
         if (!id) continue;
-        // Only the first snapshot is "pre-existing history". A later snapshot
-        // can include the answer that is already streaming; never mark that as
-        // initial content or the turn would wait forever.
-        if (!snapshotDone) initialIds.add(id);
         mergeMessage(id, message);
+      }
+      for (const [id, request] of Object.entries(data.requests || {})) {
+        if (request && typeof request === 'object') requests.set(id, request);
       }
       if (data.narration && typeof data.narration === 'object') {
         narrationState = { ...(narrationState || {}), ...data.narration };
-        harkLastNarration = narrationState;
       }
-      snapshotDone = true;
     }
 
     function mergeNarration(patch) {
       const value = patch.value !== undefined ? patch.value : patch.fields;
       if (value && typeof value === 'object') {
         narrationState = { ...(narrationState || {}), ...value };
-        harkLastNarration = narrationState;
         // Also merge onto the referenced message when an id is present.
         const id = patch.id || patch.messageId || (value && value.messageId);
         if (id && messages.has(String(id))) {
@@ -402,17 +390,18 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
         }
       } else if (value !== undefined) {
         narrationState = value;
-        harkLastNarration = narrationState;
       }
     }
 
     // Answer text is reconstructed from message entries + message_update patches.
     return await new Promise((resolve, reject) => {
       let finished = false;
+      let sendAccepted = false;
       let sendMessageId = null;
       let sendAgentId = null;
       let sendPromise = null;
       let completeTimer = null;
+      let completing = false;
 
       function cleanup() {
         if (timer) clearTimeout(timer);
@@ -427,7 +416,6 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
         finished = true;
         cleanup();
         const result = { ok, ...payload };
-        harkLast = result;
         if (ok) resolve(result); else reject(new Error(payload.error || 'Hark did not return an answer.'));
       }
 
@@ -438,16 +426,8 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
       // the final answer, while intermediate `send_bubble` messages are just
       // progress narration. Anchor completion to the answer holder so a
       // "Loading a browser..." bubble cannot end the turn early.
-      let requestState = null;
-
       function isPrimaryAssistant(message) {
-        if (!harkIsAssistant(message)) return false;
-        if (message.answersPerson === true) return true;
-        return Boolean(
-          sendMessageId &&
-          message.source === 'web' &&
-          String(message.triggeredByMessageId || '') === String(sendMessageId),
-        );
+        return message.answersPerson === true || message.source === 'web' || harkMessageId(message) === responseMessageId;
       }
 
       function cancelComplete() {
@@ -457,84 +437,53 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
         }
       }
 
-      function preservedAnswer(id) {
-        if (id && preservedById.has(String(id))) return preservedById.get(String(id));
-        return '';
+      function currentRequest() {
+        const request = requests.get(sendMessageId);
+        const finalId = request?.finalMessageId ? String(request.finalMessageId) : null;
+        const responseIds = finalId ? [finalId, responseMessageId] : [responseMessageId];
+        return {
+          state: request?.state,
+          finalId,
+          responseIds,
+          messages: [...messages.values()].filter(message => harkMatchesRequest(message, sendMessageId, responseIds)),
+        };
+      }
+
+      function answerText(message) {
+        return message ? harkMessageContent(message).trim() || preservedById.get(harkMessageId(message)) || '' : '';
       }
 
       async function complete() {
+        if (finished || completing) return;
+        completing = true;
+        if (sendPromise) await sendPromise;
         if (finished) return;
-        // The stream can deliver the answer before POST /messages/send
-        // resolves; wait so messageId/agentId are populated.
-        if (sendPromise) { try { await sendPromise; } catch { /* send error already handled */ } }
-        if (finished) return;
-        // Find the best assistant candidate for our answer.
-        let candidateId = null;
-        let candidate = null;
-        const considered = [...messages.values()].filter(
-          (m) => harkIsAssistant(m) && !initialIds.has(String(m.id)),
-        );
-        // Hark emits TWO things: an empty streaming placeholder (answersPerson,
-        // jobStatus=completed) AND a separate NEW assistant message whose
-        // `content` holds the real answer (source=send_bubble, sometimes
-        // answersMessageIds / triggeredByMessageId pointing at our message).
-        // Prefer a message that actually has answer text.
-        const withText = considered.filter((m) => harkMessageContent(m).trim() !== '');
-        function answerMatchesSent(m) {
-          if (!sendMessageId) return false;
-          if (m.triggeredByMessageId === sendMessageId) return true;
-          if (Array.isArray(m.answersMessageIds) && m.answersMessageIds.map(String).includes(String(sendMessageId))) return true;
-          return false;
-        }
-        const primaryWithText = withText.filter(isPrimaryAssistant);
-        const preferred =
-          primaryWithText[primaryWithText.length - 1] ||
-          withText.find(answerMatchesSent) ||
-          withText[withText.length - 1] ||
-          considered.find((m) => String(m.id) === responseMessageId) ||
-          considered.find((m) => m.answersPerson === true) ||
-          considered.find((m) => m.jobStatus === 'completed') ||
-          considered[considered.length - 1] ||
-          null;
-        if (preferred) {
-          candidateId = String(preferred.id);
-          candidate = preferred;
-        }
 
-        let answer = '';
-        if (candidate) answer = harkMessageContent(candidate);
-        if (!answer.trim() && candidateId) answer = preservedAnswer(candidateId);
-        if (!answer.trim() && candidateId) answer = preservedById.get(candidateId) || '';
-        if (!answer.trim()) answer = preservedAnswer(responseMessageId);
-        if (!answer.trim() && preservedGlobalId && (!candidateId || preservedGlobalId === candidateId)) answer = preservedGlobal;
-        // Last resort within stream state: last non-empty assistant content seen.
-        if (!answer.trim()) answer = preservedGlobal;
-
-        let answerSource = answer.trim() ? 'stream' : 'empty';
-        if (!answer.trim()) {
-          const fromHistory = await harkAnswerFromHistory(activeConversationId, [
-            candidateId,
-            responseMessageId,
-            sendMessageId,
-          ], controller.signal);
-          if (fromHistory.trim()) {
-            answer = fromHistory;
+        const request = currentRequest();
+        const withText = request.messages.filter(message => answerText(message));
+        let candidate = request.finalId
+          ? withText.find(message => harkMessageId(message) === request.finalId)
+          : withText.filter(isPrimaryAssistant).at(-1) || withText.at(-1);
+        let answer = answerText(candidate);
+        let answerSource = answer ? 'stream' : 'empty';
+        if (!answer) {
+          candidate = await harkAnswerFromHistory(
+            activeConversationId, sendMessageId, request.responseIds, request.finalId, controller.signal,
+          );
+          if (candidate) {
+            answer = harkMessageContent(candidate);
             answerSource = 'history';
           }
         }
-
-        const id = candidateId || preservedGlobalId || responseMessageId || null;
-        const agentMessage = (candidateId && messages.get(candidateId)) || null;
         finish(true, {
-          ok: true,
           text: answer,
           answer,
           answerSource,
           conversationId: activeConversationId,
           messageId: sendMessageId,
-          assistantMessageId: id,
-          agentId: (agentMessage && agentMessage.agentId) || sendAgentId || null,
-          url: `${HARK_ORIGIN}/chat/${encodeURIComponent(activeConversationId)}`,
+          assistantMessageId: candidate ? harkMessageId(candidate) || null : null,
+          agentId: candidate?.agentId || sendAgentId || null,
+          url: HARK_ORIGIN + '/chat/' + encodeURIComponent(activeConversationId),
           elapsedMs: Date.now() - started,
           narration: narrationState || null,
           answered: Boolean(narrationState && narrationState.answered === true) || undefined,
@@ -547,56 +496,30 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
       }
 
       function maybeComplete() {
-        if (finished) return;
-        // Assistant messages produced by OUR message (not in the snapshot).
-        const considered = [...messages.values()].filter(
-          (m) => harkIsAssistant(m) && !initialIds.has(String(m.id)),
-        );
-        const primary = considered.filter(isPrimaryAssistant);
-        const runningPrimary = primary.some(
-          (m) => m.jobStatus === 'running' || (m.isStreaming !== false && m.jobStatus !== 'completed'),
-        );
-        const primaryDone = primary.some(
-          (m) => harkMessageContent(m).trim() !== '' &&
-            (m.isStreaming === false || m.jobStatus === 'completed'),
-        );
-        const answerReady =
-          considered.some((m) => harkMessageContent(m).trim() !== '') ||
-          preservedGlobal.trim() !== '';
-        const narrationWorking = Boolean(narrationState && narrationState.working === true);
-        const requestFinished = requestState !== null && requestState !== 'open';
-
-        // The agent turn is over only when its answer holder is complete (or
-        // Hark closed the request), not when a progress bubble shows up.
-        if (primaryDone || (requestFinished && answerReady)) {
-          scheduleComplete(120);
+        if (finished || completing || !sendAccepted) return;
+        const request = currentRequest();
+        const primary = request.messages.filter(isPrimaryAssistant);
+        const primaryDone = primary.some((message) => answerText(message) &&
+          (message.isStreaming === false || message.jobStatus === 'completed'));
+        const answerReady = request.messages.some((message) => answerText(message) &&
+          (!request.finalId || harkMessageId(message) === request.finalId));
+        const requestFinished = ['completed', 'failed', 'cancelled', 'canceled'].includes(request.state);
+        if (requestFinished || (primaryDone && answerReady)) {
+          scheduleComplete(answerReady ? 120 : 800);
           return;
         }
-        // Still working: cancel any pending completion and keep streaming.
-        if (runningPrimary || narrationWorking) {
+        const runningPrimary = primary.some(
+          (message) => message.jobStatus === 'running' || (message.isStreaming !== false && message.jobStatus !== 'completed'),
+        );
+        if (runningPrimary || narrationState?.working === true) {
           cancelComplete();
           return;
         }
-        // No answer holder to watch (plain chat answers can arrive as a
-        // send_bubble message): finish after a grace period, then fall back
-        // to history if the message is still empty.
-        if (answerReady) {
-          scheduleComplete(1200);
-          return;
-        }
-        if (considered.length > 0 || requestFinished) {
-          scheduleComplete(800);
-        }
+        if (answerReady || request.messages.length) scheduleComplete(answerReady ? 1200 : 800);
       }
 
       function applyPatch(patch) {
         if (!patch || typeof patch !== 'object') return;
-        harkLastPatch = patch;
-
-        // Keep a raw ring buffer for diagnostics (hark_status.lastEvents).
-        harkLastEvents.push(patch);
-        if (harkLastEvents.length > HARK_MAX_RAW_EVENTS) harkLastEvents.splice(0, harkLastEvents.length - HARK_MAX_RAW_EVENTS);
-
         // Unwrap { conversationId, event } / { event } envelopes.
         if (patch.event && typeof patch.event === 'object' && !patch.op && !patch.type) {
           applyPatch(patch.event);
@@ -628,25 +551,7 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
 
         if (patch.op === 'message_update' && (patch.id || patch.messageId)) {
           const id = String(patch.id || patch.messageId);
-          const previous = messages.get(id) || { id };
-          const fields = patch.fields || {};
-          const next = { ...previous, ...fields, id };
-          // Preserve non-empty assistant content; never wipe it on
-          // isStreaming=false cleanup. Hark itself deletes narration on
-          // isStreaming=false; we keep our merged copy instead.
-          if (
-            Object.prototype.hasOwnProperty.call(fields, 'content') &&
-            harkContentToText(fields.content).trim() === '' &&
-            harkContentToText(previous.content).trim() !== ''
-          ) {
-            next.content = previous.content;
-          }
-          if (!Object.prototype.hasOwnProperty.call(fields, 'narration') && previous.narration !== undefined) {
-            next.narration = previous.narration;
-          }
-          messages.set(id, next);
-          rememberAssistant(id, next);
-          if (harkIsAssistant(next)) harkLastAssistant = next;
+          mergeMessage(id, patch.fields || {});
           maybeComplete();
           return;
         }
@@ -654,8 +559,9 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
         if (patch.op === 'request_update') {
           const value = patch.value || {};
           const id = patch.id || value.messageId || value.id;
-          if (!id || !sendMessageId || String(id) === String(sendMessageId)) {
-            requestState = value.state || requestState;
+          if (id) {
+            const key = String(id);
+            requests.set(key, { ...requests.get(key), ...value });
             maybeComplete();
           }
           return;
@@ -712,14 +618,16 @@ async function harkAsk({ prompt, conversationId = null, timeoutMs = null, attach
           signal: controller.signal,
           body,
         });
-        sendMessageId = sendResponse && (sendResponse.messageId || null);
+        sendMessageId = sendResponse?.messageId ? String(sendResponse.messageId) : null;
         sendAgentId = sendResponse && (sendResponse.agentId || null);
+        sendAccepted = true;
 
         if (harkStopRequested) {
           finish(false, { ok: false, error: 'Stopped' });
           return;
         }
 
+        maybeComplete();
         harkFetchJson(`${HARK_API_BASE}/conversations/${encodeURIComponent(activeConversationId)}/viewed`, {
           method: 'POST',
           body: null,
@@ -784,14 +692,6 @@ async function harkStatus() {
     loggedIn,
     authError,
     busy: harkBusy,
-    last: harkLast,
-    lastPatch: harkLastPatch,
-    lastAssistant: harkLastAssistant,
-    // Explicitly-named aliases (requirement keeps harkLastPatch/harkLastAssistant debug fields).
-    harkLastPatch,
-    harkLastAssistant,
-    lastNarration: harkLastNarration,
-    lastEvents: harkLastEvents,
   };
 }
 

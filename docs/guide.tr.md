@@ -107,10 +107,11 @@ Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekra
 
 | Araç | Ne yapar |
 |---|---|
-| `korsan_prompt` | Ana araç. Claude (Qwen fallback): plan/review/kod |
+| `korsan_consult` | Bir soru ve isteğe bağlı bağlamla ikinci görüş alır. Güncel kaynak için `need` alanına `web` ver. |
+| `korsan_prompt` | Dosya bağlamıyla plan, kod incelemesi veya kod ister. Claude kullanılamazsa Qwen’e geçer. |
 | `korsan_reply` | Claude, Qwen veya Google AI Mode konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
 | `korsan_web` | Google AI Mode: güncel bilgi, kaynaklar, görseller |
-| `korsan_agent` | Hark: VM/tarayıcılı agentic AI |
+| `korsan_agent` | İşi Hark’ın tarayıcısına veya sanal makinesine verir. Tamamlandığını bildirmeden önce `task_status` alanını ve o isteğin kanıtını kontrol et. |
 | `korsan_image` | Görseli MCP `image` içeriği olarak verir (URL veya yerel) |
 | `korsan_status` | Köprü + her sağlayıcı durumu |
 | `korsan_models` | Kullanılabilir model kimlikleri |

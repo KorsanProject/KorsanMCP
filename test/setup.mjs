@@ -69,7 +69,7 @@ test("setup generates commands for standard, editor, OpenCode, and Codex configu
   assert.throws(() => renderClient("missing-client"), /Unknown client/);
 });
 
-test("setup instructions prints the web and image routing rules", async (context) => {
+test("setup instructions prints the tool routing rules for client instruction files", async (context) => {
   const log = context.mock.method(console, "log", () => {});
   assert.equal(await runSetup(["instructions"]), 0);
   assert.equal(log.mock.callCount(), 1);
@@ -78,6 +78,8 @@ test("setup instructions prints the web and image routing rules", async (context
   assert.match(instructions, /korsan_web.*current facts/);
   assert.match(instructions, /local file paths in `images`/);
   assert.match(instructions, /include_html: false/);
+  assert.match(instructions, /error persists.*korsan_consult/);
+  assert.match(instructions, /pc_list_files.*pc_read_file/);
 });
 
 test("setup extension reports the exact folder and manifest for the browser chooser", async (context) => {

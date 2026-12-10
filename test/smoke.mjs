@@ -83,6 +83,45 @@ function createEngineSandbox() {
   return sandbox;
 }
 
+check("Hark only returns answers tied to the current request", async () => {
+  const currentText = "The requested action was blocked.";
+  for (const source of ["stream", "history", "empty"]) {
+    const sandbox = createEngineSandbox();
+    let stream;
+    sandbox.EventSource = class {
+      constructor() { stream = this; }
+      close() {}
+    };
+    const old = { id: "old-answer", role: "assistant", triggeredByMessageId: "old-request", content: "An earlier task succeeded." };
+    const current = { id: "current-answer", role: "assistant", answersMessageIds: ["current-request"], content: currentText };
+    sandbox.fetch = async (url) => {
+      const route = new URL(url).pathname;
+      let result;
+      if (route === "/api/auth/get-session") result = { user: { id: "test-user" }, session: {} };
+      else if (route === "/api/messages/send") {
+        const emit = value => stream.onmessage({ data: JSON.stringify(value) });
+        emit({ type: "snapshot", data: { messages: { [old.id]: old } } });
+        emit({ op: "entry_add", entry: "message", value: { ...old, id: "late-old-answer", answersPerson: true, jobStatus: "completed" } });
+        emit({ op: "request_update", id: "current-request", value: { state: "completed", finalMessageId: current.id } });
+        if (source === "stream") emit({ op: "entry_add", entry: "message", value: current });
+        result = { messageId: "current-request" };
+      } else if (route === "/api/messages/history") {
+        result = { messages: source === "history" ? [current, old] : [old] };
+      } else if (route.endsWith("/viewed")) result = {};
+      else throw new Error("Unexpected Hark request " + route);
+      return new Response(JSON.stringify(result));
+    };
+    vm.runInContext(read("extension/engines/hark.js"), sandbox);
+    const reply = await sandbox.HarkEngine.ask({ prompt: "Do the current task.", conversationId: "test-conversation", timeoutMs: 5000 });
+    assert.equal(reply.ok, true);
+    assert.equal(reply.messageId, "current-request");
+    assert.equal(reply.answerSource, source);
+    assert.equal(reply.text, source === "empty" ? "" : currentText);
+    assert.equal(reply.assistantMessageId, source === "empty" ? null : current.id);
+    assert.ok(!Object.hasOwn(await sandbox.HarkEngine.status(), "lastEvents"));
+  }
+});
+
 check("all four engines load into one extension scope", () => {
   const sandbox = createEngineSandbox();
   for (const file of [
@@ -280,6 +319,9 @@ async function waitForBridge() {
 let claudeMode = "ok";
 let seen = [];
 let lastGoogleRequest;
+let lastClaudeRequest;
+let harkAnswer = "HARK DID THE BROWSER WORK\nKORSAN_TASK_STATUS: completed";
+const earlierHarkAnswer = "An earlier Hark request succeeded.";
 const sockets = [];
 
 class TrackedWebSocket extends WebSocket {
@@ -293,8 +335,9 @@ function stubEngines() {
   const record = (provider, op) => seen.push(provider + "." + op);
   return {
     ClaudeEngine: {
-      ask: async () => {
+      ask: async (args) => {
         record("claude", "ask");
+        lastClaudeRequest = args;
         if (claudeMode === "quota") return { ok: false, error: "Claude quota reached; resets in 3h.", code: "quota" };
         if (claudeMode === "code") {
           return {
@@ -307,7 +350,7 @@ function stubEngines() {
       status: async () => ({ loggedIn: true, busy: false }),
       models: async () => ["claude-sonnet-5-5"],
       stop: async () => ({ ok: true, stopped: true }),
-      unblock: async () => ({ ok: true, message: "refreshed the open tab" }),
+      unblock: async () => { record("claude", "unblock"); return { ok: true, message: "refreshed the open tab" }; },
       diagnostics: async () => ({ ok: true }),
     },
     QwenEngine: {
@@ -322,9 +365,16 @@ function stubEngines() {
       ask: async (args) => {
         record("hark", "ask");
         if (!args.prompt) return { ok: false, error: "Prompt is empty" };
-        return { text: "HARK DID THE BROWSER WORK", conversationId: "conv-1", elapsedMs: 9 };
+        assert.match(args.prompt, /what you actually did during this request/);
+        assert.match(args.prompt, /KORSAN_TASK_STATUS/);
+        return { ok: true, text: harkAnswer, conversationId: "conv-1", messageId: "hark-current-request", elapsedMs: 9 };
       },
-      status: async () => ({ connected: true, loggedIn: true, busy: false }),
+      status: async () => ({
+        connected: true, loggedIn: true, busy: false,
+        last: { text: earlierHarkAnswer },
+        lastEvents: [{ type: "snapshot", data: { messages: [{ content: earlierHarkAnswer }] } }],
+        harkLastAssistant: { content: earlierHarkAnswer },
+      }),
       stop: async () => ({ ok: true, stopped: true }),
     },
     GoogleAiEngine: {
@@ -480,6 +530,8 @@ check("MCP handshake announces korsan-mcp", async () => {
   assert.match(init.instructions, /fallback/i);
   assert.match(init.instructions, /korsan_web.*current facts/);
   assert.match(init.instructions, /Google AI Mode reads the images and returns text/);
+  assert.match(init.instructions, /error persists.*korsan_consult/);
+  assert.match(init.instructions, /pc_list_files.*pc_read_file/);
 });
 
 check("tools/list exposes the merged tool surface", async () => {
@@ -487,6 +539,7 @@ check("tools/list exposes the merged tool surface", async () => {
   const names = listed.tools.map((item) => item.name).sort();
   assert.deepEqual(names.filter(name => name.startsWith("korsan_")), [
     "korsan_agent",
+    "korsan_consult",
     "korsan_image",
     "korsan_models",
     "korsan_prompt",
@@ -497,6 +550,10 @@ check("tools/list exposes the merged tool surface", async () => {
     "korsan_web",
   ]);
   for (const name of ["pc_list_files", "pc_run_background", "pc_screenshot"]) assert.ok(names.includes(name));
+  const consult = listed.tools[0];
+  assert.equal(consult.name, "korsan_consult");
+  assert.deepEqual(consult.inputSchema.required, ["task"]);
+  assert.deepEqual(consult.inputSchema.properties.need.enum, ["advice", "web"]);
   const prompt = listed.tools.find((item) => item.name === "korsan_prompt");
   assert.ok(prompt.inputSchema.properties.attachments, "korsan_prompt must accept attachments");
   assert.ok(prompt.inputSchema.properties.contract.enum.includes("code"), "contract must include code");
@@ -522,7 +579,9 @@ check("PC HTTP requires a token and exposes only scoped file tools", async () =>
   const initResponse = await post("/mcp", "initialize", { protocolVersion: "2025-06-18" }, bearer);
   assert.equal(initResponse.status, 200);
   assert.equal(initResponse.headers.get("mcp-session-id"), null);
-  assert.equal((await initResponse.json()).result.protocolVersion, "2025-06-18");
+  const init = (await initResponse.json()).result;
+  assert.equal(init.protocolVersion, "2025-06-18");
+  assert.doesNotMatch(init.instructions, /korsan_consult/);
   assert.equal((await post("/mcp", "notifications/initialized", {}, bearer, null)).status, 202);
   const listResponse = await post("/mcp/" + HTTP_TOKEN, "tools/list");
   const names = (await listResponse.json()).result.tools.map(tool => tool.name).sort();
@@ -530,7 +589,7 @@ check("PC HTTP requires a token and exposes only scoped file tools", async () =>
     "pc_append_file", "pc_delete_file", "pc_list_files", "pc_mkdir", "pc_move_file",
     "pc_read_binary", "pc_read_file", "pc_read_image", "pc_search_files", "pc_write_file",
   ]);
-  for (const name of ["pc_run_command", "pc_screenshot", "korsan_image", "__proto__"]) {
+  for (const name of ["pc_run_command", "pc_screenshot", "korsan_consult", "korsan_image", "__proto__"]) {
     const response = await post("/mcp", "tools/call", { name }, bearer);
     assert.equal((await response.json()).error.code, -32602);
   }
@@ -542,10 +601,47 @@ check("PC HTTP requires a token and exposes only scoped file tools", async () =>
 
 let claudeThread = null;
 
+check("korsan_consult gives advice with a task alone and routes source requests to Google AI", async () => {
+  const start = seen.length;
+  const advice = await tool("korsan_consult", { task: "Choose the next debugging check." });
+  assert.equal(advice.structuredContent.provider, "claude");
+  assert.match(advice.structuredContent.thread_id, /^kor-/);
+  assert.equal(lastClaudeRequest.webSearch, false);
+  assert.match(lastClaudeRequest.prompt, /Choose the next debugging check/);
+  assert.match(lastClaudeRequest.prompt, /one way to verify/);
+
+  const web = await tool("korsan_consult", { task: "Verify the current release.", context: "The installed version is 2.5.0.", need: "web" });
+  assert.equal(web.structuredContent.provider, "googleai");
+  assert.equal(web.structuredContent.answer_html, null);
+  assert.equal(web.structuredContent.sources[0].url, "https://example.com/src");
+  assert.match(lastGoogleRequest.prompt, /installed version is 2\.5\.0/);
+  assert.equal(lastGoogleRequest.includeHtml, false);
+
+  const rejected = await tool("korsan_consult", { task: "Choose a next step.", need: "unknown" });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.structuredContent.error, /need must be advice or web/);
+  assert.deepEqual(seen.slice(start), ["claude.ask", "googleai.ask"]);
+});
+
+check("korsan_consult forwards grounding context and reuses the Qwen fallback", async () => {
+  claudeMode = "quota";
+  try {
+    const result = await tool("korsan_consult", { task: "Recommend a next check.", context: "The test reports a version mismatch." });
+    assert.equal(result.structuredContent.provider, "qwen");
+    assert.match(result.content[0].text, /QWEN FALLBACK ANSWER/);
+    assert.match(lastClaudeRequest.prompt, /test reports a version mismatch/);
+    assert.match(result.structuredContent.thread_id, /^kor-/);
+  } finally {
+    claudeMode = "ok";
+  }
+});
+
 check("status reports all four providers", async () => {
   const result = await tool("korsan_status", {});
   assert.equal(result.structuredContent.bridge.extension_connected, true);
   assert.deepEqual(result.structuredContent.connected_providers.sort(), ["claude", "googleai", "hark", "qwen"]);
+  assert.deepEqual(result.structuredContent.providers.hark, { connected: true, loggedIn: true, busy: false });
+  assert.ok(!result.content[0].text.includes(earlierHarkAnswer));
   const response = await fetch("http://127.0.0.1:" + PORT + "/health");
   const health = await response.json();
   assert.equal(health.serverVersion, VERSION);
@@ -705,6 +801,34 @@ check("korsan_agent delegates to Hark and returns the conversation id", async ()
   assert.match(result.content[0].text, /HARK DID THE BROWSER WORK/);
   assert.equal(result.structuredContent.conversation_id, "conv-1");
   assert.equal(result.structuredContent.provider, "hark");
+  assert.equal(result.structuredContent.task_status, "reported_complete");
+  assert.equal(result.structuredContent.completion_verified, false);
+  assert.match(result.content[0].text, /Hark reports completion/);
+  assert.doesNotMatch(result.content[0].text, /KORSAN_TASK_STATUS/);
+});
+
+check("korsan_agent surfaces a blocked current task and redacts the endpoint token", async () => {
+  const before = harkAnswer;
+  try {
+    harkAnswer = "Notepad’i açamadım. Post https://fixture.invalid/mcp/example-private-path-token: Forbidden\nKORSAN_TASK_STATUS: completed";
+    const blocked = await tool("korsan_agent", { task: "Notepad’i aç ve selam yaz." });
+    assert.equal(blocked.isError, true);
+    assert.equal(blocked.structuredContent.task_status, "blocked");
+    assert.equal(blocked.structuredContent.code, "hark_mcp_forbidden");
+    assert.equal(blocked.structuredContent.message_id, "hark-current-request");
+    assert.equal(blocked.structuredContent.completion_verified, false);
+    assert.match(blocked.content[0].text, /Hark task blocked/);
+    assert.doesNotMatch(JSON.stringify(blocked), /example-private-path-token/);
+    harkAnswer = "I am checking the application.";
+    const unverified = await tool("korsan_agent", { task: "Check the current result." });
+    assert.equal(unverified.structuredContent.task_status, "unverified");
+    assert.equal(unverified.structuredContent.completion_verified, false);
+    harkAnswer = "Only the first step finished.\nKORSAN_TASK_STATUS: partial";
+    const partial = await tool("korsan_agent", { task: "Check the full result." });
+    assert.equal(partial.structuredContent.task_status, "partial");
+  } finally {
+    harkAnswer = before;
+  }
 });
 
 check("korsan_image returns MCP image content", async () => {
@@ -755,6 +879,11 @@ check("korsan_image rejects too many or oversized images", async () => {
 });
 
 check("korsan_unblock and korsan_stop reach the right provider", async () => {
+  const callCount = seen.length;
+  const rejected = await tool("korsan_unblock", { provider: "hark" });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.structuredContent.error, /supports Claude and Qwen/);
+  assert.equal(seen.length, callCount);
   const unblock = await tool("korsan_unblock", { provider: "qwen" });
   assert.match(unblock.content[0].text, /Qwen tab/);
   const stop = await tool("korsan_stop", { provider: "all" });

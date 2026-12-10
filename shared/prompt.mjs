@@ -4,8 +4,27 @@ export const WEB_TOOL_ROUTING = [
   "Call `korsan_web` before answering questions that depend on current facts such as latest releases, prices, news, schedules, or updated documentation. Use it to verify claims with sources when asked. Follow the user's source restrictions.",
   "For a text description or transcription of an image, call `korsan_web` with a specific `prompt` and local file paths in `images`. KorsanMCP's Google AI Mode reads the images and returns text for models that cannot view images.",
   "Set `include_html: false` for a compact answer. Cite the source URLs for web claims and say what could not be verified when evidence is missing.",
-  "Continue the research with `korsan_reply` and the returned `thread_id`.",
 ];
+
+export const PC_FILE_ROUTING = "For files on the user's PC, call `pc_list_files` or `pc_search_files` to find the path, then `pc_read_file` for text. Paths are relative to the shared folder.";
+
+export const CLIENT_INSTRUCTIONS = [
+  "## KorsanMCP tool routing",
+  "",
+  "KorsanMCP uses the user’s signed-in browser sessions for provider tools. Pick the tool that fits the task and follow the user’s access restrictions.",
+  "",
+  ...[
+    "Use `korsan_reply` with the returned `thread_id` and your `message` when following up on a consultation or provider answer.",
+    ...WEB_TOOL_ROUTING,
+    PC_FILE_ROUTING,
+    "Use `pc_read_image` for an image in the shared folder or `korsan_image` to return an image at a supplied path or URL. Use `pc_screenshot` when the task needs a view of the local desktop and desktop access is enabled.",
+    "Use `korsan_agent` for tasks that need Hark’s own browser or virtual machine.",
+    "Verify the requested result using evidence from the current action. Report blocked, partial, and unverified results as such.",
+    "For a detailed plan or code review, call `korsan_prompt`. Pass `files` to include text context. Use `attachments` and the `code` contract to request complete rewritten files.",
+    "If the next step is unclear, an error persists, or you need an independent check, call `korsan_consult`. Give it the goal in `task` and the error, evidence, and attempts in `context`. It asks Claude, with Qwen as the fallback.",
+    "If a provider fails to connect, call `korsan_status` to check its connection and sign-in state. Verify provider advice against the task evidence before acting on it.",
+  ].map(rule => "- " + rule),
+].join("\n");
 
 // Claude is the prompter/orchestrator. It never sees the executor's chat, so the
 // prompt must carry the goal, the state, and the exact files.
@@ -82,6 +101,8 @@ export function agentTask(question) {
   return [
     String(question || "").trim(),
     "",
-    "Work on this in your own environment. When you finish, report what you did, what you found, and any file or URL you produced.",
+    "Work in your own environment. Report what you actually did during this request and the evidence you observed for it.",
+    "If you are blocked, give the specific error and the action you could not complete. If you completed only part of the task, say what remains.",
+    "End with exactly one status line. Use KORSAN_TASK_STATUS: completed when you verified the requested result during this request. Otherwise use KORSAN_TASK_STATUS: partial or KORSAN_TASK_STATUS: blocked.",
   ].join("\n");
 }

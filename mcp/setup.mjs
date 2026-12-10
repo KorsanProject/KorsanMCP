@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { WEB_TOOL_ROUTING } from "../shared/prompt.mjs";
+import { CLIENT_INSTRUCTIONS } from "../shared/prompt.mjs";
 import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
 import { activeClients } from "./lib/active-client.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
@@ -532,7 +532,7 @@ export async function runSetup(args) {
       return await doctor(option === "--json");
     }
     if (args.length === 1 && name === "instructions") {
-      console.log(["## KorsanMCP for current facts and images", "", ...WEB_TOOL_ROUTING.map((rule) => "- " + rule)].join("\n"));
+      console.log(CLIENT_INSTRUCTIONS);
       return 0;
     }
     if (option === "--write" && args.length <= 3) {
