@@ -2,6 +2,8 @@
 
 [Türkçe](README.tr.md)
 
+[Install](#install) · [PC Bridge](#pc-bridge) · [Latest release and browser ZIPs](https://github.com/KorsanProject/KorsanMCP/releases/latest)
+
 KorsanMCP is a local MCP server and browser extension that connects your AI client to services you're signed in to. Your browser sessions provide access without separate API keys.
 
 - **Google AI Mode** finds current information with sources and reads images for text-only models.
@@ -25,14 +27,20 @@ korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/K
 Use the JSON result. Stop when ready is true. Ask for the client only if select_client appears. Report any required restart.
 ```
 
-Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step.
+Keep your signed-in browser open. The agent installer upgrades older builds and reuses a current local install. It reports `restart_client` if your MCP client is still running an older bridge. To check an up-to-date install with the launcher on your PATH, run `korsan-mcp setup quick --json`. [Install guide](INSTALL.md)
+
+To load or reload the extension separately, run `korsan-mcp setup extension --install`.
 
 ## Try it
 
 > Use KorsanMCP to check the latest Node.js release and give me the source.
 
-## PC bridge
+## PC Bridge
 
-Use the `pc_` tools to work with a shared folder on Windows, macOS, or Linux. Stdio is the default transport. An optional authenticated Streamable HTTP endpoint serves the file tools on loopback. Local stdio sessions can also opt into desktop capture and input. [PC bridge setup](docs/guide.md#pc-bridge)
+The `pc_` tools work with a shared folder on Windows, macOS, and Linux. Set `KORSAN_PC_ROOT` in the MCP server environment to choose the folder. The default is `KorsanMCP/shared` in your home directory. You can list, search, read, write, and move files. `pc_delete_file` moves entries to `.trash` for recovery.
+
+Stdio is the default transport. Set `KORSAN_PC_DESKTOP=1` in a local stdio session to enable screenshots, mouse, and keyboard tools. Local command tools support version and Node syntax checks.
+
+For local Streamable HTTP, set `KORSAN_HTTP_PORT` and `KORSAN_HTTP_TOKEN`. Connect to `http://127.0.0.1:<port>/mcp` with a Bearer token to use the shared-folder file tools. [PC Bridge setup and desktop requirements](docs/guide.md#pc-bridge)
 
 [Manual setup and help](docs/guide.md) · [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases) · [License](LICENSE)
