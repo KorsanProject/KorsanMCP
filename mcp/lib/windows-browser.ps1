@@ -14,7 +14,7 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-Add-Type @'
+$uiSource = @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -122,6 +122,20 @@ public static class KorsanWindows {
     }
 }
 '@
+# Cache the compiled helper assembly across runs: compiling the C# block on
+# every invocation costs a few hundred ms of setup time.
+$uiHash = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($uiSource))) -Algorithm SHA256).Hash.Substring(0, 12)
+$uiDll = Join-Path $env:TEMP ("korsan-windows-ui-" + $uiHash + ".dll")
+if (Test-Path -LiteralPath $uiDll) {
+    try { Add-Type -Path $uiDll -ErrorAction Stop }
+    catch { Add-Type -TypeDefinition $uiSource -ErrorAction Stop }
+} else {
+    try {
+        Add-Type -TypeDefinition $uiSource -OutputAssembly $uiDll -ErrorAction Stop
+        Add-Type -Path $uiDll -ErrorAction Stop
+    }
+    catch { Add-Type -TypeDefinition $uiSource -ErrorAction Stop }
+}
 
 function Get-WindowHandles {
     $handle = [KorsanWindows]::GetTopWindow([IntPtr]::Zero)
@@ -140,6 +154,7 @@ function Get-WindowProcessId([IntPtr]$Handle) {
 if ($Mode -eq "list" -or $PickWindow) {
     $front = [KorsanWindows]::GetForegroundWindow()
     $applications = @{}
+    $knownBrowsers = @("chrome", "msedge", "brave", "vivaldi", "opera", "firefox", "zen", "waterfox", "librewolf", "floorp", "arc", "dia", "helium", "whale", "yandex", "chromium")
     $windows = @(foreach ($handle in Get-WindowHandles) {
         if ([KorsanWindows]::GetWindow($handle, 4) -ne [IntPtr]::Zero -or ![KorsanWindows]::GetWindowTextLength($handle)) { continue }
         $cloaked = 0
@@ -150,7 +165,15 @@ if ($Mode -eq "list" -or $PickWindow) {
             $application = Get-Process -Id $id -ErrorAction SilentlyContinue
             if (!$application -or !$application.Path) { continue }
             $executable = $application.Path
-            $name = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($executable).ProductName } catch { "" }
+            # Known browsers are matched by path/binary name in the caller;
+            # only unknown executables need the slower version-info lookup.
+            $binaryName = [IO.Path]::GetFileNameWithoutExtension($executable).ToLowerInvariant()
+            $exeDir = [IO.Path]::GetDirectoryName($executable)
+            $hasEngineDll = (Test-Path (Join-Path $exeDir "xul.dll")) -or (Test-Path (Join-Path $exeDir "libxul.so")) -or
+                (Test-Path (Join-Path $exeDir "chrome.dll")) -or (Test-Path (Join-Path $exeDir "msedge.dll"))
+            $name = if ($knownBrowsers -contains $binaryName) { "" }
+                elseif ($hasEngineDll) { try { [Diagnostics.FileVersionInfo]::GetVersionInfo($executable).ProductName } catch { "" } }
+                else { "" }
             $applications[$id] = @{ executable = $executable; product = $name }
         }
         $browser = $applications[$id]
@@ -278,50 +301,111 @@ function Test-ExtensionPage([string]$Address) {
     return $Address -match '^(?!(?:https?|ftp|file)://)(?:[a-z][a-z0-9+.-]*://(?:my)?extensions/?|opera:extensions)$'
 }
 
-function Find-ExtensionCard($Root) {
-    $element = Find-Control $Root @($ExistingId) @() -IncludeOffscreen -NamePattern "(?:^|[:\uFF1A]\s*)$ExistingId\s*$"
-    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-    $idLabel = $false
-    for ($depth = 0; $element -and $depth -lt 8; $depth++) {
-        $id = $element.Current.AutomationId
-        if ($id -eq $ExistingId -or ($idLabel -and $id -eq "card")) { return $element }
-        if ($id -eq "extension-id") { $idLabel = $true }
-        $element = $walker.GetParent($element)
-    }
+function Find-ExtensionIdLabel($Root) {
+    return Find-Control $Root @() @() -IncludeOffscreen -NamePattern "(?:^|[:\s]*)$ExistingId\s*$"
 }
 
-function Find-AnyExtensionCard($Root) {
+function Select-CardCandidate($LabelBottom, $NextLabelTop, $Candidates) {
+    # Pure selection (unit-tested headlessly): nearest enabled candidate at
+    # or below this card's ID label, strictly above the next card's ID
+    # label (or within 220px when there is no next card). Candidates are
+    # @{ Top; IsEnabled } shaped objects in tests, UIA wrappers at runtime.
+    $bandBottom = if ($null -ne $NextLabelTop) { [double]$NextLabelTop } else { [double]$LabelBottom + 220 }
+    $bandTop = [double]$LabelBottom - 10
+    $best = $null
+    $bestDistance = [double]::PositiveInfinity
+    foreach ($candidate in $Candidates) {
+        if (!$candidate.IsEnabled) { continue }
+        $top = [double]$candidate.Top
+        if ($top -lt $bandTop -or $top -ge $bandBottom) { continue }
+        $distance = $top - $bandTop
+        if ($distance -lt $bestDistance) { $bestDistance = $distance; $best = $candidate }
+    }
+    return $best
+}
+
+function Get-ExtensionIdLabels($Root) {
     $cache.Push()
     try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) }
     finally { $cache.Pop() }
-    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    $labels = @()
     foreach ($element in $elements) {
         if ($element.Cached.AutomationId -ne "extension-id") { continue }
         $match = [regex]::Match([string]$element.Cached.Name, "[a-p]{32}")
-        if (!$match.Success) { continue }
-        $cardId = $match.Value
-        $current = $element
-        $idLabelSeen = $false
-        for ($depth = 0; $current -and $depth -lt 8; $depth++) {
-            $automationId = $current.Current.AutomationId
-            if ($automationId -eq $cardId -or ($idLabelSeen -and $automationId -eq "card")) {
-                if (Find-Control $current @() @($ExtensionName) -IncludeOffscreen) {
-                    return @{ Card = $current; Id = $cardId }
-                }
-                break
+        if ($match.Success) {
+            $labels += @{ Id = $match.Value; Rect = $element.Cached.BoundingRectangle; Element = $element }
+        }
+    }
+    return $labels
+}
+
+function Find-CardControl($Root, $Label, [string[]]$Ids, [string[]]$Names, [Windows.Automation.ControlType[]]$Types = @()) {
+    if (!$Label) { return $null }
+    $labelRect = $Label.Current.BoundingRectangle
+    $nextTop = $null
+    foreach ($entry in (Get-ExtensionIdLabels $Root)) {
+        if ($entry.Id -eq $ExistingId) { continue }
+        $top = [double]$entry.Rect.Top
+        if ($top -ge [double]$labelRect.Bottom -and ($null -eq $nextTop -or $top -lt $nextTop)) { $nextTop = $top }
+    }
+    $cache.Push()
+    try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) } finally { $cache.Pop() }
+    $candidates = @()
+    foreach ($element in $elements) {
+        $state = $element.Cached
+        if (!$state.IsEnabled) { continue }
+        if ($Types.Count -and $state.ControlType -notin $Types) { continue }
+        if ($state.AutomationId -notin $Ids -and (([string]$state.Name).Replace('&', '') -notin $Names)) { continue }
+        $candidates += @{ Top = [double]$state.BoundingRectangle.Top; IsEnabled = $state.IsEnabled; Element = $element }
+    }
+    $picked = Select-CardCandidate ([double]$labelRect.Bottom) $nextTop $candidates
+    if ($picked) { return $picked.Element }
+    return $null
+}
+
+function Find-ExtensionCard($Root) {
+    # Current Chrome UI renders extension cards as flat siblings under
+    # itemsList (no per-card container with a matching AutomationId), so
+    # the old ancestor walk never finds the card. Return the ID label and
+    # scope subsequent searches geometrically with Find-CardControl.
+    return Find-ExtensionIdLabel $Root
+}
+
+function Find-AnyExtensionCard($Root) {
+    $labels = @(Get-ExtensionIdLabels $Root | Sort-Object { [double]$_.Rect.Top })
+    if (!$labels.Count) { return $null }
+    $cache.Push()
+    try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) }
+    finally { $cache.Pop() }
+    for ($index = 0; $index -lt $labels.Count; $index++) {
+        $bandLo = if ($index -gt 0) { [double]$labels[$index - 1].Rect.Bottom } else { 0 }
+        $bandHi = [double]$labels[$index].Rect.Top
+        foreach ($element in $elements) {
+            if ($element.Cached.AutomationId -ne "name") { continue }
+            if (([string]$element.Cached.Name).Replace('&', '') -ne $ExtensionName) { continue }
+            $top = [double]$element.Cached.BoundingRectangle.Top
+            if ($top -ge $bandLo -and $top -lt $bandHi) {
+                return @{ Id = $labels[$index].Id; Rect = $labels[$index].Rect }
             }
-            if ($automationId -eq "extension-id") { $idLabelSeen = $true }
-            $current = $walker.GetParent($current)
-            if (!$current) { break }
         }
     }
     return $null
 }
 
-function Test-ExtensionVersion($Card) {
-    $version = Find-Control $Card @("version") @($ExtensionVersion) -IncludeOffscreen
-    return $version -and ($version.Cached.Name -eq $ExtensionVersion -or
-        (Find-Control $version @() @($ExtensionVersion) -IncludeOffscreen))
+function Test-ExtensionVersion($Root, $Label) {
+    if (!$Label) { return $false }
+    $labelTop = [double]$Label.Current.BoundingRectangle.Top
+    $cache.Push()
+    try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) } finally { $cache.Pop() }
+    $best = $null
+    $bestDistance = [double]::PositiveInfinity
+    foreach ($element in $elements) {
+        if ($element.Cached.AutomationId -ne "version") { continue }
+        $distance = $labelTop - [double]$element.Cached.BoundingRectangle.Top
+        if ($distance -ge 0 -and $distance -lt $bestDistance) { $bestDistance = $distance; $best = $element }
+    }
+    return $best -and ($best.Cached.Name -eq $ExtensionVersion -or
+        (Find-Control $best @() @($ExtensionVersion) -IncludeOffscreen))
 }
 
 try {
@@ -384,9 +468,9 @@ try {
         if ($card) {
             $stage = "reload"
             $status = "already-loaded"
-            if (!(Test-ExtensionVersion $card)) {
+            if (!(Test-ExtensionVersion $root $card)) {
                 $reloadNames = @("Reload", [regex]::Unescape('Yeniden y\u00fckle'), [regex]::Unescape('\u91cd\u65b0\u52a0\u8f7d'))
-                $reload = Find-Control $card @("dev-reload-button", "terminated-reload-button", "reload-button") $reloadNames @($button) -IncludeOffscreen
+                $reload = Find-CardControl $root $card @("dev-reload-button", "terminated-reload-button", "reload-button") $reloadNames @($button)
                 $invoke = $null
                 if (!$reload -or !(Test-BrowserForeground) -or
                     !$reload.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
@@ -395,12 +479,12 @@ try {
                 $invoke.Invoke()
                 $card = Wait-For {
                     $updated = Find-ExtensionCard $root
-                    if ($updated -and (Test-ExtensionVersion $updated)) { return $updated }
+                    if ($updated -and (Test-ExtensionVersion $root $updated)) { return $updated }
                 } 2300
                 if (!$card) { Finish "needs-input" $stage }
                 $status = "reloaded"
             }
-            $enabled = Find-Control $card @("enableToggle", "enable-toggle") @() -IncludeOffscreen
+            $enabled = Find-CardControl $root $card @("enableToggle", "enable-toggle") @()
             $toggle = $null
             if ($enabled -and $enabled.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -and
                 $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) { Finish "needs-input" "enable" }

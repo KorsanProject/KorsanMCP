@@ -1,2 +1,2 @@
 @echo off
-node "%~dp0mcp\server.mjs" %*
+node "%~dp0mcp\cli.mjs" %*

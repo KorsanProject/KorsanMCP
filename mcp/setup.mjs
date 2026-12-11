@@ -310,12 +310,28 @@ function isConnected(health, plan) {
   return health?.extension === true && health.extensionFamily === plan.family && health.extensionVersion === plan.version;
 }
 
+let healthMemo = null;
+
+// One memoized bridge-health probe per setup invocation: a single setup
+// command used to re-probe /health several times (quick flow, connection
+// print, update check). Fresh probes bypass the 1s memo explicitly.
+async function probeHealth(timeoutMs = 250, { fresh = false } = {}) {
+  if (!healthMemo) healthMemo = new Map();
+  const hit = healthMemo.get("bridge");
+  if (!fresh && hit && Date.now() - hit.at < 1000) return hit.value;
+  const value = await readBridgeHealth({ timeoutMs }).catch(() => null);
+  healthMemo.set("bridge", { at: Date.now(), value });
+  return value;
+}
+
 async function readSetupHealth(plan, loaded) {
-  let health = await readBridgeHealth({ timeoutMs: 200 });
-  for (const interval of [100, 200, 400]) {
-    if (!loaded || !health || isConnected(health, plan)) break;
-    await delay(interval);
-    health = await readBridgeHealth({ timeoutMs: 200 });
+  let health = await probeHealth(250, { fresh: true });
+  if (!loaded || !health) return health;
+  const deadline = Date.now() + 2500;
+  while (!isConnected(health, plan) && Date.now() < deadline) {
+    await delay(75);
+    health = await probeHealth(250, { fresh: true });
+    if (!health) return health;
   }
   return health;
 }
@@ -470,7 +486,7 @@ async function runUpdate({ checkOnly = false, toTag = null, json = false } = {})
   } catch {
     report.extensionReload = "failed";
   }
-  const health = await readBridgeHealth({ timeoutMs: 800 }).catch(() => null);
+  const health = await probeHealth(600, { fresh: true });
   report.clientRestartRequired = Boolean(health && health.serverVersion !== report.installedVersion);
   if (json) {
     console.log(JSON.stringify(report, null, 2));
@@ -485,7 +501,7 @@ async function runUpdate({ checkOnly = false, toTag = null, json = false } = {})
 
 async function doctor(json, { bundle = false, checkUpdates = false } = {}) {
   const address = "http://" + HOST + ":" + PORT + "/health";
-  const health = await readBridgeHealth();
+  const health = await probeHealth(600);
   const extensionPath = health?.extensionFamily === "firefox"
     ? path.join(path.dirname(EXTENSION), "extension-firefox")
     : EXTENSION;
@@ -652,7 +668,7 @@ async function quickSetup(name, options) {
   if (options.json) {
     const [config, initialHealth] = await Promise.all([
       configureAgentClient(name, client),
-      options.browser === undefined ? readBridgeHealth({ timeoutMs: 200 }) : undefined,
+      options.browser === undefined ? probeHealth(250) : undefined,
     ]);
     console.log(JSON.stringify(await quickReport(name, config, selection, initialHealth)));
     return 0;
@@ -665,6 +681,15 @@ async function quickSetup(name, options) {
 }
 
 export async function runSetup(args) {
+  healthMemo = new Map();
+  try {
+    return await runSetupInner(args);
+  } finally {
+    healthMemo = null;
+  }
+}
+
+async function runSetupInner(args) {
   const [name, option, target] = args;
   try {
     if (args.length <= 1 && (!name || name === "--help" || name === "-h")) {
@@ -708,6 +733,17 @@ export async function runSetup(args) {
       const options = parseBrowserOptions(args.slice(1), true);
       if (["--install", "--open"].includes(options.mode)) {
         const selection = browserSelection(options.browser, options.executable);
+        // Fast path: a connected extension at the installed version needs
+        // no browser automation at all (repeat setup calls stay instant).
+        if (options.mode === "--install" && !selection.executable) {
+          const health = await probeHealth(400, { fresh: true });
+          if (health?.extension === true && health.extensionVersion === VERSION &&
+            (!selection.requested || health.extensionFamily === selection.requested.family)) {
+            console.log("Korsan MCP Bridge already loaded and connected (version " + VERSION + "). Skipping browser setup.");
+            await printSetupConnection(undefined, { family: health.extensionFamily, version: VERSION }, true);
+            return 0;
+          }
+        }
         return await extensionSetup(options.mode, await runBrowserSetup(selection, options.mode.slice(2)));
       }
       return await extensionSetup(options.mode, { browser: await selectBrowser(options.browser, options.executable, options.current) });

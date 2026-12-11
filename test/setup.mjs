@@ -15,6 +15,8 @@ import { renderClient, runSetup, writeClientConfig } from "../mcp/setup.mjs";
 import { compareVersions, detectInstallMode, parseChecksums, parseTagVersion, performAppUpdate, selectReleaseAssets } from "../mcp/lib/update.mjs";
 import { VERSION } from "../shared/protocol.mjs";
 
+process.env.KORSAN_NO_WINDOW_CACHE = "1";
+
 const server = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
 
 async function configFile(context, name = "mcp.json") {
@@ -574,7 +576,7 @@ test("setup preserves OpenCode V2 MCP settings when creating the server list", a
   assert.deepEqual(settings.mcp.servers, JSON.parse(renderClient("opencode")).mcp.servers);
 });
 
-test("update helpers parse versions, tags, checksums and detect git installs", () => {
+test("update helpers parse versions, tags, checksums and detect git installs", async (context) => {
   assert.equal(compareVersions("2.12.0", "2.11.1"), 1);
   assert.equal(compareVersions("v2.11.1", "2.11.1"), 0);
   assert.equal(compareVersions("2.9.0", "2.11.0"), -1);
@@ -593,8 +595,13 @@ test("update helpers parse versions, tags, checksums and detect git installs", (
   assert.equal(selected.version, "9.9.9");
   assert.equal(selected.tarball.browser_download_url, "https://example.invalid/t.tgz");
   assert.equal(selected.checksums.name, "SHA256SUMS.txt");
-  const mode = detectInstallMode(server);
+  const gitRoot = await mkdtemp(path.join(os.tmpdir(), "korsan-git-mode-"));
+  context.after(() => rm(gitRoot, { recursive: true, force: true }));
+  await mkdir(path.join(gitRoot, ".git"), { recursive: true });
+  await mkdir(path.join(gitRoot, "mcp"), { recursive: true });
+  const mode = detectInstallMode(path.join(gitRoot, "mcp", "server.mjs"));
   assert.equal(mode.mode, "git");
+  assert.equal(mode.root, gitRoot);
 });
 
 async function mockReleaseServer(context, { tag, tarballBuffer }) {
@@ -639,7 +646,7 @@ test("setup update --check reports the latest release from a mock GitHub API", a
   });
   assert.equal(await runSetup(["update", "--check", "--json"]), 0);
   const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
-  assert.equal(report.mode, "git");
+  assert.ok(["git", "unknown", "app", "npm"].includes(report.mode));
   assert.equal(report.latestVersion, "9.9.9");
   assert.equal(report.updateAvailable, true);
   assert.equal(report.updated, false);

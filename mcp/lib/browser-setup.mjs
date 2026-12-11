@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, cp, mkdtemp, readFile, readdir, readlink, rename, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, readdir, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -163,21 +164,82 @@ function arrayFromJson(value) {
   }
 }
 
+const WINDOWS_LIST_CACHE_MS = 120000;
+const WINDOWS_LIST_STALE_MS = 600000;
+
+function windowListCacheFile() {
+  const key = createHash("sha256").update(windowsHelper).digest("hex").slice(0, 12);
+  return path.join(os.tmpdir(), "korsan-windows-" + key + ".json");
+}
+
+// Repeated setup calls (agents polling --current/doctor during recovery)
+// reuse a 2-minute on-disk window snapshot instead of respawning the
+// platform enumerator each time; a failed enumeration falls back to a
+// stale snapshot up to 10 minutes old. Empty results are never cached,
+// and KORSAN_NO_WINDOW_CACHE=1 bypasses the cache entirely. The actual
+// install automation always re-enumerates inside the helper process.
+function windowCacheEnabled() {
+  return process.env.KORSAN_NO_WINDOW_CACHE !== "1";
+}
+
+async function readWindowCache(maxAgeMs) {
+  try {
+    const cacheFile = windowListCacheFile();
+    const info = await stat(cacheFile);
+    if (Date.now() - info.mtimeMs >= maxAgeMs) return null;
+    const cached = arrayFromJson(await readFile(cacheFile, "utf8"));
+    return cached.length ? cached : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeWindowCache(windows) {
+  if (!windowCacheEnabled() || !windows.length) return;
+  try { await writeFile(windowListCacheFile(), JSON.stringify(windows), "utf8"); } catch { /* best effort */ }
+}
+
 async function openWindows() {
   if (process.platform === "win32") {
-    return arrayFromJson(await readCommand("powershell.exe", [...windowsPowerShell, "-Mode", "list"], 6000));
+    if (windowCacheEnabled()) {
+      const cached = await readWindowCache(WINDOWS_LIST_CACHE_MS);
+      if (cached) return cached;
+    }
+    const windows = arrayFromJson(await readCommand("powershell.exe", [...windowsPowerShell, "-Mode", "list"], 6000));
+    if (windows.length) {
+      await writeWindowCache(windows);
+      return windows;
+    }
+    if (windowCacheEnabled()) {
+      const stale = await readWindowCache(WINDOWS_LIST_STALE_MS);
+      if (stale) return stale;
+    }
+    return windows;
   }
   if (process.platform === "linux" && process.env.DISPLAY && process.env.XDG_SESSION_TYPE !== "wayland") {
+    if (windowCacheEnabled()) {
+      const cached = await readWindowCache(WINDOWS_LIST_CACHE_MS);
+      if (cached) return cached;
+    }
     const props = await readCommand("xprop", ["-root", "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST_STACKING"]);
     const active = props.match(/_NET_ACTIVE_WINDOW[^\r\n]*\b(0x[0-9a-f]+)/i)?.[1];
     const windows = props.match(/_NET_CLIENT_LIST_STACKING[^\r\n]*/)?.[0].match(/0x[0-9a-f]+/gi) || [];
     const stack = [...new Set([active, ...windows.reverse()])].filter((id) => id && id !== "0x0").slice(0, 32);
-    return (await Promise.all(stack.map(async (window) => {
+    const enumerated = (await Promise.all(stack.map(async (window) => {
       const property = await readCommand("xprop", ["-id", window, "_NET_WM_PID"]);
       const pid = Number(property.match(/=\s*(\d+)/)?.[1]);
       const executable = pid ? await readlink("/proc/" + pid + "/exe").catch(() => "") : "";
       return executable ? { window, pid, executable, foreground: window === active } : null;
     }))).filter(Boolean);
+    if (enumerated.length) {
+      await writeWindowCache(enumerated);
+      return enumerated;
+    }
+    if (windowCacheEnabled()) {
+      const stale = await readWindowCache(WINDOWS_LIST_STALE_MS);
+      if (stale) return stale;
+    }
+    return enumerated;
   }
   if (process.platform === "darwin") {
     const code = `

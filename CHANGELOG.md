@@ -7,6 +7,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-11
+
+### Added
+
+- Setup speed: `setup extension --install` skips browser automation entirely when a correct-version extension is already connected (~5s → ~0.2s); window enumeration is cached briefly across setup invocations (Linux included) with a stale fallback; bridge health probes are memoized per setup command with fast polling while the extension reconnects; the npm/launcher entry point is now a thin router (`mcp/cli.mjs`) so `setup` commands skip loading the full server graph.
+
+### Fixed
+
+- Windows installer automation: the extension-card finder now works on current Chrome UI (cards are flat siblings, so the old container walk never matched and every install fell through to the slow file-dialog path). Card-scoped searches use vertical-band geometry around the ID label; the duplicate-instance guard uses the same enumeration. Headless logic tests cover the selection rules.
+- Microsoft Store/publisher info lookups in the window list are skipped for known browser binaries; the PowerShell helper assembly is cached across invocations.
+
 ## [2.12.0] - 2026-12-11
 
 ### Added
@@ -224,6 +235,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.13.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.13.0
 [2.12.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.12.0
 [2.11.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.1
 [2.11.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.0
