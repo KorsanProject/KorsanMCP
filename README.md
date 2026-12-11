@@ -10,6 +10,8 @@ KorsanMCP is a local MCP server and browser extension that connects your AI clie
 - **Qwen** can answer directly or take over when Claude is unavailable.
 - **Hark** handles tasks that need its own browser or virtual machine. With PC Bridge, your MCP client can also work with files and the desktop on your PC.
 
+![KorsanMCP demo — terminal recording, no desktop captured](docs/demo.gif)
+
 ## Install
 
 Paste this into an AI coding agent that can run commands on your computer.
