@@ -7,6 +7,21 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-11
+
+### Added
+
+- Brave Leo: quote/query_type turns (contextual explain/search, regenerate, elaboration), goggles, per-turn language override, edit-last-turn, optional auto-follow-up, share links on request, research queries/steps and thinking in results, settings caching for follow-up turns, a stream stall timeout with partial answers, bounded enrichment fetching, and 422/5xx recovery.
+- Brave Leo text documents are inlined into the prompt automatically while Brave's tapDocumentUpload flag is off; binary documents still fail with `brave_document_disabled`.
+- `provider: "auto"` routing and `provider: "both"` fan-out merge for `korsan_web`, plus `migrate: true` thread restarts across web providers.
+- Web-UI Brave conversations can be adopted: the extension imports Ask Brave history (brave-sync content script) and `korsan_web`/`korsan_reply` accept the 32-hex conversation id as `thread_id`. Conversation symmetric keys now live in extension storage instead of `threads.json`.
+- `korsan_search` returns direct Brave Search results (web/news/images/videos) without an AI answer.
+- `korsan_unblock` supports Brave Leo (reloads an open Ask tab), and `korsan_status {probe:true}` reports the live Brave session (paid tier, flags, SERP version). Brave engine status now includes DNR state, country/paid tier, and session cookie names.
+
+### Fixed
+
+- Brave web result URLs that are site-relative (`/go/v1/...` cloaks) are absolutized in citations and search results.
+
 ## [2.7.0] - 2026-12-11
 
 ### Added
@@ -153,6 +168,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.8.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.8.0
 [2.7.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.7.0
 [2.6.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.6.0
 [2.5.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.5.0

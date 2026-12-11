@@ -5,7 +5,7 @@
 KorsanMCP is a local MCP server and browser extension that connects your AI client to services you're signed in to. Your browser sessions provide access without separate API keys.
 
 - **Google AI Mode** finds current information with sources and reads images for text-only models.
-- **Brave Leo** (Ask Brave) also answers with sources and follow-up questions, reads one attached image per turn, and can run deep research. Use `provider: 'brave'` on `korsan_web`.
+- **Brave Leo** (Ask Brave) also answers with sources and follow-up questions, reads one attached image per turn, and can run deep research. Use `provider: 'brave'` (or `'auto'`/`'both'`) on `korsan_web`; `korsan_search` returns raw Brave results.
 - **Claude** helps plan, review, and write code.
 - **Qwen** can answer directly or take over when Claude is unavailable.
 - **Hark** handles tasks that need its own browser or virtual machine. With PC Bridge, your MCP client can also work with files and the desktop on your PC.

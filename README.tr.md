@@ -5,7 +5,7 @@
 KorsanMCP, yapay zekâ istemcini tarayıcıda oturum açtığın hizmetlere bağlayan yerel bir MCP sunucusu ve tarayıcı eklentisidir. Ayrı API anahtarları gerekmez.
 
 - **Google AI Mode** güncel bilgiyi kaynaklarıyla bulur ve görselleri metin olarak açıklar.
-- **Brave Leo** (Ask Brave) da kaynaklı ve takip sorulu cevaplar verir, tur başına bir görsel okur ve derin araştırma yapabilir. `korsan_web` aracında `provider: 'brave'` kullan.
+- **Brave Leo** (Ask Brave) da kaynaklı ve takip sorulu cevaplar verir, tur başına bir görsel okur ve derin araştırma yapabilir. `korsan_web` aracında `provider: 'brave'` (veya `'auto'`/`'both'`) kullan; `korsan_search` ham Brave sonuçlarını verir.
 - **Claude** planlama, kod yazma ve kod incelemede yardımcı olur.
 - **Qwen** doğrudan yanıt verir veya Claude kullanılamadığında devreye girer.
 - **Hark** ayrı tarayıcı veya sanal makine gerektiren işleri yapar. PC Bridge ile MCP istemcin bilgisayarındaki dosyalarla ve masaüstüyle de çalışabilir.

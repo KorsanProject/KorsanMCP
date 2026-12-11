@@ -120,7 +120,8 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 | `korsan_consult` | Get a second opinion with a question and optional context. Set `need` to `web` for current sources. |
 | `korsan_prompt` | Get a plan, review, or code with file context through Claude with Qwen fallback. |
 | `korsan_reply` | Continue a Claude, Qwen, Google AI Mode, or Brave Leo thread with optional attachments |
-| `korsan_web` | Current info, sources, images. Google AI Mode by default; set `provider: 'brave'` for Brave Leo |
+| `korsan_web` | Current info, sources, images. Google AI Mode by default; `provider: 'brave'`, `'auto'`, or `'both'` for Brave Leo variants |
+| `korsan_search` | Direct Brave Search results without an AI answer (web/news/images/videos) |
 | `korsan_agent` | Delegate a task to Hark’s browser or VM. Check `task_status` and evidence from the current request before reporting completion. |
 | `korsan_image` | Return image(s) as MCP image content (URL or local) |
 | `korsan_status` | Bridge + per-provider status |
@@ -138,7 +139,38 @@ Use `korsan_web` to verify current versions, prices, news, schedules, and update
 
 Continue with `korsan_reply` and the returned `thread_id`. Google AI Mode follow-ups keep the language, research depth, and HTML settings. Pass an option explicitly to update it for that thread.
 
-Set `provider: "brave"` on `korsan_web` to ask Brave Leo (Ask Brave) instead. Brave answers include citations, suggested `followups`, token `usage`, and resolved enrichment results (web/news/images/infobox cards). `deep: true` requests Brave Leo deep research. Brave Leo accepts one image or one document per turn; images are resized to JPEG like the Brave web UI (max 1000px plus a 256px thumbnail), and document uploads require Brave's `tapDocumentUpload` experimental flag to be enabled for the session — when it is off, the call fails with a clear `brave_document_disabled` error instead of Brave's generic HTTP 400 page.
+Set `provider: "brave"` on `korsan_web` to ask Brave Leo (Ask Brave) instead. Brave answers include citations, suggested `followups`, token `usage`, and resolved enrichment results (web/news/images/infobox cards). `deep: true` requests Brave Leo deep research. Brave Leo accepts one image or one document per turn; images are resized to JPEG like the Brave web UI (max 1000px plus a 256px thumbnail), and document uploads require Brave's `tapDocumentUpload` experimental flag to be enabled for the session — when it is off, text-like documents are inlined into the prompt automatically and binary documents fail with a clear `brave_document_disabled` error instead of Brave's generic HTTP 400 page. `provider: "auto"` picks Brave for image-source and deep-research questions and Google AI Mode otherwise; `provider: "both"` asks both providers and merges sources (continue either side with `korsan_reply` and its returned thread id). Conversations you started in the Ask Brave web UI are imported by the extension: pass their 32-hex conversation id as `thread_id` to `korsan_web`/`korsan_reply` to continue them here.
+
+#### Brave Leo protocol
+
+The engine mirrors the Ask Brave web app over `tap/v1` (no tab is opened):
+
+```mermaid
+sequenceDiagram
+    participant M as MCP client
+    participant S as KorsanMCP server
+    participant E as Extension (Brave engine)
+    participant B as search.brave.com
+    M->>S: korsan_web {provider:"brave"}
+    S->>E: ask (prompt, attachments, thread state)
+    E->>B: GET /ask/__data.json?q=… (settings + signed token)
+    E->>B: GET /api/tap/v1/new?symmetric_key&nonce&sig → {id}
+    E->>B: POST /api/tap/v1/stream (or stream_multimodal)
+    B-->>E: NDJSON text_delta / citations / enrichments
+    E->>B: POST /api/tap/v1/run_tool (per augment_* tool_use)
+    B-->>E: service_response (web/news/images/infobox…)
+    E-->>S: answer + citations + followups (+ X-Conversation id)
+    S-->>M: text + Sources + structuredContent
+```
+
+#### Brave Leo limitations
+
+- One attachment per turn (image up to 10 MB, or one document). Extra `image_file` fields are ignored by Brave's model — verified live, so the engine rejects them instead of silently dropping images.
+- Document upload needs Brave's server-side `tapDocumentUpload` flag (not cookie-settable); text documents are inlined while it is off.
+- HEIC/HEIF images need conversion to JPEG/PNG first (browser image decoders cannot read them in the worker).
+- A Brave 429 challenge (`brave_challenge`) means: pass the check on search.brave.com/ask in the bridge browser (or `korsan_unblock` with `provider: "brave"` on an open Ask tab), then retry.
+- Conversation symmetric keys are stored in extension storage, not in `threads.json`. Clearing extension storage forgets how to resume Brave threads (answers in the web UI are unaffected).
+- `provider: "both"` starts two new threads and cannot continue an existing one.
 
 ### Read images with a text-only model
 
@@ -195,7 +227,7 @@ The extension port must match the server; it can be changed via `chrome.storage.
 - `files`: 4 MB / 60k chars per file, 180k total.
 - `attachments`: 5 files, 20 MB each, 50 MB total.
 - `korsan_image`: 5 images, 20 MB each, 50 MB total. Local: png, jpg/jpeg, gif, webp, bmp, tif/tiff, heic/heif, svg. Remote: `image/*`.
-- `korsan_web` images/attachments: same file limits and formats. Brave Leo (`provider: 'brave'`): one attachment per turn — an image up to 10 MB (resized to JPEG, max 1000px, plus a 256px thumbnail) or one document when Brave's `tapDocumentUpload` flag is enabled for the session.
+- `korsan_web` images/attachments: same file limits and formats. Brave Leo (`provider: 'brave'`): one attachment per turn — an image up to 10 MB (resized to JPEG, max 1000px, plus a 256px thumbnail), one document when Brave's `tapDocumentUpload` flag is enabled, or a text-like document inlined automatically while the flag is off.
 - Secret files (`.env*`, `*.pem`, `id_rsa*`, `credentials*`, `secrets.*`, keystores) are never sent; common API keys are masked.
 
 ## Uninstall

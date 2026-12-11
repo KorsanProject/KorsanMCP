@@ -22,7 +22,7 @@
     qwen: ["ask", "status", "models", "stop", "unblock", "diagnostics", "probe", "site", "chats", "pinnedChats", "library"],
     hark: ["ask", "status", "stop"],
     googleai: ["ask", "status", "stop", "fetchImage"],
-    brave: ["ask", "status", "stop"],
+    brave: ["ask", "status", "stop", "unblock", "diagnostics", "probe", "threads", "search"],
   };
 
   let socket = null;

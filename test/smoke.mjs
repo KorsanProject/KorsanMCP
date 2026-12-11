@@ -270,6 +270,7 @@ function loadBraveEngine(sandbox) {
 check("Brave Leo decodes tap page data, streams NDJSON, resolves tools and adopts the rotated conversation", async () => {
   const sandbox = createEngineSandbox();
   let newCount = 0;
+  let dataCount = 0;
   let streamCount = 0;
   const streamBodies = [];
   const runToolBodies = [];
@@ -288,6 +289,7 @@ check("Brave Leo decodes tap page data, streams NDJSON, resolves tools and adopt
   sandbox.fetch = async (url, options = {}) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/ask/__data.json") {
+      dataCount += 1;
       return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
     }
     if (parsed.pathname === "/api/tap/v1/new") {
@@ -340,6 +342,8 @@ check("Brave Leo decodes tap page data, streams NDJSON, resolves tools and adopt
   const followUp = await BraveEngine.ask({ prompt: "And in one sentence?", threadId: "conv-2", symmetricKey: result.symmetricKey, timeoutMs: 10000 });
   assert.equal(followUp.ok, true, followUp.error);
   assert.equal(newCount, 1);
+  assert.equal(dataCount, 1);
+  assert.ok(result.timings.totalMs >= 0);
   assert.equal(streamBodies[1].id, "conv-2");
   const publicLast = (await BraveEngine.status()).last;
   assert.equal(publicLast.hasSymmetricKey, true);
@@ -383,27 +387,242 @@ check("Brave Leo sends a resized image plus thumbnail through stream_multimodal"
   assert.equal(captured.get("thumbnail_file").name, "thumbnail.jpg");
 });
 
-check("Brave Leo reports disabled document upload instead of sending the document", async () => {
+check("Brave Leo inlines text documents when upload is disabled and rejects binary ones clearly", async () => {
   const sandbox = createEngineSandbox();
-  let streamCalls = 0;
+  const streamBodies = [];
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-doc" }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream") {
+      streamBodies.push(JSON.parse(options.body));
+      return new Response(JSON.stringify({ type: "text_delta", delta: "Read it." }) + "\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const inlined = await BraveEngine.ask({
+    prompt: "Summarize this document.",
+    attachments: [{ name: "notes.txt", mimeType: "text/plain", bytes: Buffer.from("hello brave").toString("base64") }],
+    timeoutMs: 10000,
+  });
+  assert.equal(inlined.ok, true, inlined.error);
+  assert.equal(inlined.attachments[0].kind, "document-inline");
+  assert.match(streamBodies[0].query, /hello brave/);
+
+  const binary = await BraveEngine.ask({
+    prompt: "Summarize this PDF.",
+    attachments: [{ name: "notes.pdf", mimeType: "application/pdf", bytes: Buffer.from("%PDF-1.4 fake").toString("base64") }],
+    timeoutMs: 10000,
+  });
+  assert.equal(binary.ok, false);
+  assert.equal(binary.code, "brave_document_disabled");
+  assert.match(binary.error, /tapDocumentUpload/);
+  assert.equal(streamBodies.length, 1);
+});
+
+check("Brave Leo passes quote/query_type/goggles, exposes research+thinking, auto-follows up and retries a 503", async () => {
+  const sandbox = createEngineSandbox();
+  let streamCount = 0;
+  const streamBodies = [];
+  const streamUrls = [];
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-q" }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream") {
+      streamCount += 1;
+      streamUrls.push(String(url));
+      streamBodies.push(JSON.parse(options.body));
+      if (streamCount === 1) return new Response("busy", { status: 503 });
+      if (streamCount === 2) {
+        const lines = [
+          { type: "research_start" },
+          { type: "research", event: { event: "queries", queries: ["q1"] } },
+          { type: "research", event: { event: "analyzing", query: "q1", urls: 5, new_urls: 5 } },
+          { type: "thinking_delta", delta: "pondering " },
+          { type: "text_delta", delta: "First answer." },
+          { type: "followups", followups: ["elaborate please"] },
+          { type: "usage", prompt_tokens: 3, completion_tokens: 2, reasoning_tokens: 1 },
+        ].map((event) => JSON.stringify(event)).join("\n") + "\n";
+        return new Response(lines, { headers: { "Content-Type": "text/event-stream" } });
+      }
+      return new Response(JSON.stringify({ type: "text_delta", delta: "Second answer." }) + "\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const result = await BraveEngine.ask({
+    prompt: "Explain this",
+    quote: "selected text",
+    queryType: "contextual_explain",
+    quoteContext: "ctx",
+    gogglesId: "g123",
+    isEdit: true,
+    autoFollowup: true,
+    timeoutMs: 15000,
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.answer, "First answer.");
+  assert.equal(result.followupAnswer, "Second answer.");
+  assert.equal(result.researchQueries.join(","), "q1");
+  assert.equal(result.researchSteps[0].event, "queries");
+  assert.equal(result.researchSteps[1].urls, 5);
+  assert.match(result.thinking, /pondering/);
+  assert.equal(streamCount, 3);
+  assert.equal(streamBodies[0].quote, "selected text");
+  assert.equal(streamBodies[0].query_type, "contextual_explain");
+  assert.equal(streamBodies[0].quote_context, "ctx");
+  assert.equal(streamBodies[0].is_edit, true);
+  assert.equal(streamBodies[2].query, "elaborate please");
+  assert.match(streamUrls[0], /goggles_id=g123/);
+});
+
+check("Brave Leo returns partial text when the stream stalls", async () => {
+  const sandbox = createEngineSandbox();
   sandbox.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/ask/__data.json") {
       return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
     }
-    streamCalls += 1;
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-stall" }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream") {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "text_delta", delta: "partial text here" }) + "\n"));
+        },
+      });
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    }
     throw new Error("Unexpected Brave request " + parsed.pathname);
   };
   const BraveEngine = loadBraveEngine(sandbox);
-  const result = await BraveEngine.ask({
-    prompt: "Summarize this document.",
-    attachments: [{ name: "notes.txt", mimeType: "text/plain", bytes: Buffer.from("hello brave").toString("base64") }],
-    timeoutMs: 10000,
-  });
+  const result = await BraveEngine.ask({ prompt: "hi", stallTimeoutMs: 300, timeoutMs: 10000 });
   assert.equal(result.ok, false);
-  assert.equal(result.code, "brave_document_disabled");
-  assert.match(result.error, /tapDocumentUpload/);
-  assert.equal(streamCalls, 0);
+  assert.equal(result.code, "brave_stall");
+  assert.equal(result.partialText, "partial text here");
+  assert.equal(result.detail.partialText, "partial text here");
+});
+
+check("Brave Leo search, probe, threads and unblock ops", async () => {
+  const sandbox = createEngineSandbox();
+  const importedId = "a".repeat(32);
+  sandbox.chrome.storage.local = {
+    data: {
+      braveImportedConversations: { conversations: [{ id: importedId, query: "imported q", ts: 5 }] },
+      braveConversationKeys: { [importedId]: "secretkeyvalue" },
+    },
+    async get(key) { return { [key]: this.data[key] }; },
+    async set(patch) { Object.assign(this.data, patch); },
+  };
+  let tabList = [{ id: 7, url: "https://search.brave.com/ask", active: true }];
+  let reloaded = null;
+  sandbox.chrome.tabs = {
+    query: async () => tabList,
+    reload: async (id) => { reloaded = id; },
+  };
+  const searchValues = [
+    { body: 1 }, { response: 2 }, { web: 3 }, { results: 4 },
+    [5, 7], { title: 6, url: 8, description: 9 }, "T1", { title: 10, url: 11, description: 12 },
+    "https://example.com/1", "snip1", "T2", "https://example.com/2", "snip2",
+  ];
+  sandbox.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/search/__data.json") {
+      return new Response(JSON.stringify({ type: "data", nodes: [{ type: "data", data: [{ body: 1 }] }, { type: "data", data: searchValues }] }), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname.endsWith("/serp/v3/_app/version.json")) {
+      return new Response(JSON.stringify({ version: "v-test-1" }), { headers: { "Content-Type": "application/json" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+
+  const search = await BraveEngine.search({ query: "x", vertical: "web", count: 1 });
+  assert.equal(search.ok, true, search.error);
+  assert.equal(search.results.length, 1);
+  assert.equal(search.results[0].title, "T1");
+  assert.equal(search.results[0].url, "https://example.com/1");
+  assert.equal(search.results[0].snippet, "snip1");
+
+  const probe = await BraveEngine.probe();
+  assert.equal(probe.ok, true, probe.error);
+  assert.equal(probe.country, "us");
+  assert.equal(probe.paid, false);
+  assert.equal(probe.hasToken, true);
+  assert.equal(probe.serpVersion, "v-test-1");
+
+  const threads = await BraveEngine.threads();
+  assert.equal(threads.ok, true);
+  assert.equal(threads.threads[0].id, importedId);
+  assert.equal(threads.threads[0].hasKey, true);
+  assert.doesNotMatch(JSON.stringify(threads), /secretkeyvalue/);
+
+  const unblock = await BraveEngine.unblock({});
+  assert.equal(unblock.ok, true);
+  assert.equal(reloaded, 7);
+  tabList = [];
+  const noTab = await BraveEngine.unblock({});
+  assert.equal(noTab.ok, false);
+  assert.equal(noTab.code, "brave_no_tab");
+});
+
+check("Brave Leo engine runs end-to-end over real HTTP against a mock Brave server", async () => {
+  const captured = [];
+  const mock = http.createServer((req, res) => {
+    const parsed = new URL(req.url, "http://127.0.0.1");
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      if (parsed.pathname === "/ask/__data.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(bravePageDataPayload(parsed.searchParams.get("q") || ""));
+      } else if (parsed.pathname === "/api/tap/v1/new") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ id: "conv-http" }));
+      } else if (parsed.pathname === "/api/tap/v1/stream_multimodal") {
+        captured.push(body);
+        res.setHeader("Content-Type", "text/event-stream");
+        res.end(JSON.stringify({ type: "text_delta", delta: "HTTP image answer." }) + "\n");
+      } else {
+        res.statusCode = 404;
+        res.end("nf");
+      }
+    });
+  });
+  await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
+  try {
+    const sandbox = createEngineSandbox();
+    sandbox.createImageBitmap = async () => ({ width: 800, height: 600, close() {} });
+    sandbox.OffscreenCanvas = class {
+      constructor(width, height) { this.width = width; this.height = height; }
+      getContext() { return { drawImage() {} }; }
+      async convertToBlob() { return new Blob(["jpeg-bytes"], { type: "image/jpeg" }); }
+    };
+    const base = "http://127.0.0.1:" + mock.address().port;
+    sandbox.fetch = (url, options) => fetch(String(url).replace("https://search.brave.com", base), options);
+    const BraveEngine = loadBraveEngine(sandbox);
+    const result = await BraveEngine.ask({
+      prompt: "Describe this image.",
+      attachments: [{ name: "shot.png", mimeType: "image/png", bytes: Buffer.from([9, 8, 7]).toString("base64") }],
+      timeoutMs: 10000,
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.answer, "HTTP image answer.");
+    assert.equal(captured.length, 1);
+    assert.match(captured[0], /name="image_file"/);
+    assert.match(captured[0], /name="thumbnail_file"/);
+    assert.match(captured[0], /name="query"/);
+  } finally {
+    await new Promise((resolve) => mock.close(resolve));
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -586,6 +805,14 @@ function stubEngines() {
       },
       status: async () => ({ mode: "api", busy: false, last: null }),
       stop: async () => ({ ok: true, stopped: true }),
+      unblock: async () => { record("brave", "unblock"); return { ok: true, opened: "https://search.brave.com/ask", message: "Reloaded the Brave Ask tab so its browser check can run there." }; },
+      diagnostics: async () => ({ ok: true }),
+      probe: async () => { record("brave", "probe"); return { ok: true, country: "us", paid: false, documentUploadEnabled: false }; },
+      threads: async () => { record("brave", "threads"); return { ok: true, threads: [{ id: "b".repeat(32), query: "imported q", ts: 1, hasKey: true }] }; },
+      search: async (args) => {
+        record("brave", "search");
+        return { ok: true, query: args.query, vertical: args.vertical, results: [{ title: "Result", url: "https://example.com/r", snippet: "snip" }], url: "https://search.brave.com/" + args.vertical + "?q=x", elapsedMs: 3 };
+      },
     },
   };
 }
@@ -730,6 +957,7 @@ check("tools/list exposes the merged tool surface", async () => {
     "korsan_models",
     "korsan_prompt",
     "korsan_reply",
+    "korsan_search",
     "korsan_status",
     "korsan_stop",
     "korsan_unblock",
@@ -997,6 +1225,8 @@ check("korsan_web provider brave returns a Brave Leo answer, sources and followu
   assert.match(result.structuredContent.thread_id, /^kor-/);
   assert.equal(lastBraveRequest.symmetricKey, null);
   assert.equal(lastBraveRequest.research, false);
+  assert.doesNotMatch(JSON.stringify(result), /brave-symmetric-key/);
+  assert.doesNotMatch(fs.readFileSync(path.join(home, "threads.json"), "utf8"), /brave-symmetric-key/);
   braveThread = result.structuredContent.thread_id;
 });
 
@@ -1014,7 +1244,8 @@ check("korsan_reply continues a Brave Leo thread with its symmetric key", async 
   assert.equal(result.structuredContent.brave_conversation_id, "brave-conv-1");
   assert.deepEqual(result.structuredContent.attachments, ["icon16.png"]);
   assert.equal(lastBraveRequest.threadId, "brave-conv-1");
-  assert.equal(lastBraveRequest.symmetricKey, "brave-symmetric-key-0000000000000000001");
+  // Brave symmetric keys stay in extension storage, not in threads.json.
+  assert.equal(lastBraveRequest.symmetricKey, null);
   assert.equal(lastBraveRequest.attachments[0].mimeType, "image/png");
 });
 
@@ -1022,10 +1253,67 @@ check("korsan_web rejects unknown web providers and korsan_prompt keeps Brave th
   const rejected = await tool("korsan_web", { prompt: "anything", provider: "bing", timeout_ms: 30000 });
   assert.equal(rejected.isError, true);
   assert.equal(rejected.structuredContent.code, "protocol");
-  assert.match(rejected.structuredContent.error, /provider must be googleai or brave/);
+  assert.match(rejected.structuredContent.error, /provider must be googleai, brave, auto, or both/);
   const prompt = await tool("korsan_prompt", { task: "continue the brave thread", thread_id: braveThread, contract: "none" });
   assert.equal(prompt.isError, true);
   assert.match(prompt.structuredContent.error, /korsan_reply/);
+});
+
+check("korsan_web auto routing picks Brave for research questions and Google AI otherwise", async () => {
+  const deep = await tool("korsan_web", { prompt: "research the pros and cons of X", provider: "auto", deep: true, timeout_ms: 30000 });
+  assert.equal(deep.structuredContent.provider, "brave");
+  const plain = await tool("korsan_web", { prompt: "what is the capital of France", provider: "auto", timeout_ms: 30000 });
+  assert.equal(plain.structuredContent.provider, "googleai");
+});
+
+check("korsan_web provider both merges both answers, sources and thread ids", async () => {
+  const result = await tool("korsan_web", { prompt: "compare things", provider: "both", timeout_ms: 30000 });
+  assert.equal(result.structuredContent.provider, "both");
+  assert.match(result.content[0].text, /Google AI Mode/);
+  assert.match(result.content[0].text, /Brave Leo/);
+  assert.ok(result.structuredContent.citations.some((citation) => citation.url === "https://example.com/src"));
+  assert.ok(result.structuredContent.citations.some((citation) => citation.url === "https://example.com/brave"));
+  assert.equal(result.structuredContent.thread_id, null);
+  assert.ok(result.structuredContent.threads.googleai);
+  assert.ok(result.structuredContent.threads.brave);
+});
+
+check("korsan_reply migrates a Brave thread to Google AI with migrate:true", async () => {
+  const result = await tool("korsan_reply", { thread_id: braveThread, message: "continue elsewhere", provider: "googleai", migrate: true, timeout_ms: 30000 });
+  assert.equal(result.structuredContent.provider, "googleai");
+  assert.equal(result.structuredContent.migrated_from, "brave");
+  assert.notEqual(result.structuredContent.thread_id, braveThread);
+  assert.match(lastGoogleRequest.prompt, /Continuing a conversation that started on brave/);
+});
+
+check("korsan_web brave passes quote and query_type through", async () => {
+  await tool("korsan_web", { prompt: "explain this", provider: "brave", quote: "selected words", query_type: "contextual_explain", timeout_ms: 30000 });
+  assert.equal(lastBraveRequest.quote, "selected words");
+  assert.equal(lastBraveRequest.queryType, "contextual_explain");
+});
+
+check("korsan_web adopts an imported Brave web-UI conversation id", async () => {
+  const externalId = "b".repeat(32);
+  const result = await tool("korsan_web", { prompt: "continue my imported chat", provider: "brave", thread_id: externalId, timeout_ms: 30000 });
+  assert.equal(result.structuredContent.provider, "brave");
+  assert.equal(result.structuredContent.brave_conversation_id, externalId);
+  assert.equal(lastBraveRequest.threadId, externalId);
+  assert.match(result.structuredContent.thread_id, /^kor-/);
+});
+
+check("korsan_search returns Brave direct results", async () => {
+  const result = await tool("korsan_search", { query: "brave leo", type: "web", count: 5 });
+  assert.equal(result.structuredContent.results[0].url, "https://example.com/r");
+  assert.match(result.content[0].text, /Result/);
+  assert.ok(seen.includes("brave.search"));
+});
+
+check("korsan_unblock reaches Brave and korsan_status probe reports the Brave session", async () => {
+  const unblock = await tool("korsan_unblock", { provider: "brave" });
+  assert.match(unblock.content[0].text, /Brave Ask tab/);
+  const status = await tool("korsan_status", { probe: true });
+  assert.equal(status.structuredContent.providers.brave.probe.country, "us");
+  assert.ok(seen.includes("brave.probe"));
 });
 
 check("korsan_agent delegates to Hark and returns the conversation id", async () => {
@@ -1114,7 +1402,7 @@ check("korsan_unblock and korsan_stop reach the right provider", async () => {
   const callCount = seen.length;
   const rejected = await tool("korsan_unblock", { provider: "hark" });
   assert.equal(rejected.isError, true);
-  assert.match(rejected.structuredContent.error, /supports Claude and Qwen/);
+  assert.match(rejected.structuredContent.error, /supports Claude, Qwen, and Brave/);
   assert.equal(seen.length, callCount);
   const unblock = await tool("korsan_unblock", { provider: "qwen" });
   assert.match(unblock.content[0].text, /Qwen tab/);

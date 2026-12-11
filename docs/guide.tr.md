@@ -111,7 +111,8 @@ Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekra
 | `korsan_consult` | Bir soru ve isteğe bağlı bağlamla ikinci görüş alır. Güncel kaynak için `need` alanına `web` ver. |
 | `korsan_prompt` | Dosya bağlamıyla plan, kod incelemesi veya kod ister. Claude kullanılamazsa Qwen’e geçer. |
 | `korsan_reply` | Claude, Qwen, Google AI Mode veya Brave Leo konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
-| `korsan_web` | Güncel bilgi, kaynaklar, görseller. Varsayılan Google AI Mode; Brave Leo için `provider: 'brave'` ver |
+| `korsan_web` | Güncel bilgi, kaynaklar, görseller. Varsayılan Google AI Mode; Brave Leo için `provider: 'brave'`, `'auto'` veya `'both'` ver |
+| `korsan_search` | AI cevabı olmadan doğrudan Brave Search sonuçları (web/haber/görsel/video) |
 | `korsan_agent` | İşi Hark’ın tarayıcısına veya sanal makinesine verir. Tamamlandığını bildirmeden önce `task_status` alanını ve o isteğin kanıtını kontrol et. |
 | `korsan_image` | Görseli MCP `image` içeriği olarak verir (URL veya yerel) |
 | `korsan_status` | Köprü + her sağlayıcı durumu |
@@ -129,7 +130,16 @@ Güncel sürümleri, fiyatları, haberleri, takvimleri ve belgeleri KorsanMCP’
 
 Dönen `thread_id` ile `korsan_reply` üzerinden devam et. Dil, araştırma derinliği ve HTML ayarı konuşmada korunur. Yeni bir değer gönderdiğinde ayar o konuşma için güncellenir.
 
-Brave Leo'ya (Ask Brave) sormak için `korsan_web` çağrısında `provider: "brave"` ver. Brave cevapları kaynakları, önerilen takip sorularını (`followups`), token kullanımını (`usage`) ve çözümlenmiş zenginleştirme sonuçlarını (web/haber/görsel/bilgi kutusu kartları) içerir. `deep: true` Brave Leo derin araştırması ister. Brave Leo tur başına bir görsel veya bir belge kabul eder; görseller Brave web arayüzündeki gibi JPEG olarak yeniden boyutlandırılır (en fazla 1000px + 256px küçük resim) ve belge yükleme, oturum için Brave'in `tapDocumentUpload` deneysel işaretinin etkin olmasını gerektirir — kapalıysa çağrı, Brave'in genel HTTP 400 sayfası yerine açık bir `brave_document_disabled` hatasıyla başarısız olur.
+Brave Leo'ya (Ask Brave) sormak için `korsan_web` çağrısında `provider: "brave"` ver. Brave cevapları kaynakları, önerilen takip sorularını (`followups`), token kullanımını (`usage`) ve çözümlenmiş zenginleştirme sonuçlarını (web/haber/görsel/bilgi kutusu kartları) içerir. `deep: true` Brave Leo derin araştırması ister. Brave Leo tur başına bir görsel veya bir belge kabul eder; görseller Brave web arayüzündeki gibi JPEG olarak yeniden boyutlandırılır (en fazla 1000px + 256px küçük resim) ve belge yükleme, oturum için Brave'in `tapDocumentUpload` deneysel işaretinin etkin olmasını gerektirir — işaret kapalıyken metin belgeleri otomatik olarak isteme gömülür, ikili belgeler Brave'in genel HTTP 400 sayfası yerine açık bir `brave_document_disabled` hatasıyla başarısız olur. `provider: "auto"` görsel-kaynak ve derin araştırma sorularında Brave'i, diğer sorularda Google AI Mode'u seçer; `provider: "both"` ikisine de sorup kaynakları birleştirir. Ask Brave web arayüzünde başlattığın konuşmalar eklenti tarafından içe aktarılır: 32 hex karakterlik conversation id'sini `thread_id` olarak vererek buradan sürdürebilirsin.
+
+#### Brave Leo sınırlamaları
+
+- Tur başına tek ek (en fazla 10 MB görsel veya bir belge). Birden fazla `image_file` alanı Brave modeli tarafından yok sayılır — canlı doğrulandı, bu yüzden engine bunları sessizce düşürmek yerine reddeder.
+- Belge yükleme, Brave'in sunucu taraflı `tapDocumentUpload` işaretini gerektirir (cookie ile açılamaz); işaret kapalıyken metin belgeleri gömülür.
+- HEIC/HEIF görseller önce JPEG/PNG'ye çevrilmeli (tarayıcı görsel çözücüleri worker'da okuyamaz).
+- Brave 429 challenge (`brave_challenge`): köprü tarayıcısında search.brave.com/ask üzerinde kontrolü geç (veya açık Ask sekmesinde `korsan_unblock` + `provider: "brave"`), sonra tekrar dene.
+- Conversation symmetric key'leri `threads.json` yerine eklenti depolamasında tutulur. Eklenti depolamasını temizlemek Brave thread'lerini sürdürmeyi unutturur (web arayüzündeki cevaplar etkilenmez).
+- `provider: "both"` iki yeni thread başlatır, mevcut thread'i sürdüremez.
 
 ### Görseli metin olarak inceleme
 

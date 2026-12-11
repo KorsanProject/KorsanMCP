@@ -29,18 +29,42 @@
  * `****` placeholders. A rotated conversation id can arrive in the
  * X-Conversation response header and is adopted for the next turn.
  *
- * Document uploads sit behind Brave's tapDocumentUpload experimental flag;
- * when the flag is off for this session the engine fails with a clear error
- * instead of forwarding Brave's generic HTTP 400 page.
+ * Document uploads sit behind Brave's tapDocumentUpload experimental flag
+ * (verified server-side: no cookie enables it). When the flag is off, text
+ * documents are inlined into the prompt instead, and binary documents fail
+ * with a clear brave_document_disabled error instead of Brave's generic
+ * HTTP 400 page.
+ *
+ * Extras beyond the web UI flow: quote/query_type turns (contextual
+ * explain/search, regenerate, elaboration), goggles, hl override, optional
+ * auto-follow-up, settings caching for follow-up turns, a stream stall
+ * timeout with partial answers, limited run_tool concurrency, direct SERP
+ * search over the /search|news|images|videos __data routes, a probe/
+ * diagnostics surface, and resuming web-UI conversations imported by
+ * brave-sync.js (app.tapConversations + app.conversationKeys). Conversation
+ * symmetric keys are persisted in extension storage (not in the MCP
+ * server's thread file) and never leave the engine except to older servers.
  */
 
-const BRAVE_ENGINE_BUILD = 'brave-leo-1';
+const BRAVE_ENGINE_BUILD = 'brave-leo-2';
 const BRAVE_ORIGIN = 'https://search.brave.com';
+const BRAVE_CDN_ORIGIN = 'https://cdn.search.brave.com';
 const BRAVE_DNR_RULE_IDS = [501];
 const BRAVE_MAX_RAW_EVENTS = 60;
 const BRAVE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const BRAVE_IMAGE_MAX_DIMENSION = 1000;
 const BRAVE_THUMBNAIL_MAX_DIMENSION = 256;
+const BRAVE_STALL_MS = 120000;
+const BRAVE_TOOL_CONCURRENCY = 4;
+const BRAVE_KEY_STORAGE_KEY = 'braveConversationKeys';
+const BRAVE_IMPORT_STORAGE_KEY = 'braveImportedConversations';
+const BRAVE_QUERY_TYPES = new Set([
+  'ai_answer', 'answer_with_ai_follow_up', 'answer_with_ai_elaborate', 'normal',
+  'contextual_ask', 'contextual_explain', 'contextual_search', 'infobox_action',
+  'regenerate_answer', 'inline_entity', 'openai', 'board',
+]);
+const BRAVE_TEXT_DOC_MIMES = ['text/', 'application/json', 'application/xml'];
+const BRAVE_TEXT_DOC_EXTENSIONS = ['.txt', '.md', '.csv', '.json', '.html', '.htm', '.log', '.xml', '.yaml', '.yml', '.ini', '.toml'];
 // Page-data keys -> tap/v1 query parameter names, mirroring Brave's own
 // settings builder (searchLang -> language, forceSafesearch -> 0/1, ...).
 const BRAVE_PARAM_MAP = [
@@ -66,7 +90,10 @@ let braveLastPatch = null;
 let braveLastEvents = [];
 let braveCurrent = null;
 let braveDnrInstalled = false;
+let braveDnrState = 'unknown';
 let braveDocumentUpload = null;
+let braveLastPageData = null;
+let braveSerpVersion = null;
 const braveSessions = new Map();
 
 function braveErrorText(value) {
@@ -131,7 +158,7 @@ function braveStripTags(html) {
 async function braveInstallDnr() {
   if (braveDnrInstalled) return;
   braveDnrInstalled = true;
-  if (!korsanBrowser.declarativeNetRequest) return;
+  if (!korsanBrowser.declarativeNetRequest) { braveDnrState = 'unavailable'; return; }
   try {
     await korsanBrowser.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: BRAVE_DNR_RULE_IDS,
@@ -151,14 +178,49 @@ async function braveInstallDnr() {
         condition: { urlFilter: '||search.brave.com/', resourceTypes: ['xmlhttprequest', 'other'] },
       }],
     });
+    braveDnrState = 'installed';
   } catch {
     // Headers can still be offered through fetch(); Brave may reject the
     // extension origin, which surfaces as a normal HTTP error below.
     braveDnrInstalled = false;
+    braveDnrState = 'failed';
   }
 }
 
-async function braveFetch(url, { method = 'GET', body = null, signal = null, accept = '*/*', contentType = null, referer = BRAVE_ORIGIN + '/ask' } = {}) {
+async function braveStorageGet(key) {
+  try {
+    if (!korsanBrowser.storage?.local?.get) return null;
+    const stored = await korsanBrowser.storage.local.get(key);
+    return stored && stored[key] !== undefined ? stored[key] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function braveStorageSet(patch) {
+  try {
+    if (korsanBrowser.storage?.local?.set) await korsanBrowser.storage.local.set(patch);
+  } catch {
+    // Persistence is best effort; in-memory sessions still work.
+  }
+}
+
+async function braveStoreConversationKey(conversationId, symmetricKey) {
+  if (!conversationId || !symmetricKey) return;
+  const existing = await braveStorageGet(BRAVE_KEY_STORAGE_KEY);
+  const keys = existing && typeof existing === 'object' ? { ...existing } : {};
+  keys[String(conversationId)] = String(symmetricKey);
+  await braveStorageSet({ [BRAVE_KEY_STORAGE_KEY]: keys });
+}
+
+async function braveLoadConversationKey(conversationId) {
+  if (!conversationId) return null;
+  const existing = await braveStorageGet(BRAVE_KEY_STORAGE_KEY);
+  const value = existing && typeof existing === 'object' ? existing[String(conversationId)] : null;
+  return typeof value === 'string' && value ? value : null;
+}
+
+async function braveFetch(url, { method = 'GET', body = null, signal = null, accept = '*/*', contentType = null, referer = BRAVE_ORIGIN + '/ask', credentials = 'include' } = {}) {
   await braveInstallDnr();
   const headers = {
     accept,
@@ -174,7 +236,7 @@ async function braveFetch(url, { method = 'GET', body = null, signal = null, acc
     method,
     headers,
     body: body === null ? undefined : body,
-    credentials: 'include',
+    credentials,
     signal: signal || undefined,
     redirect: 'follow',
     cache: 'no-store',
@@ -262,8 +324,8 @@ function braveUnflatten(values) {
   return reviveIndex(0);
 }
 
-async function braveFetchPageData(query, signal) {
-  const url = BRAVE_ORIGIN + '/ask/__data.json?q=' + encodeURIComponent(query) + '&x-sveltekit-invalidated=11';
+async function braveFetchDataJson(pathAndQuery, signal) {
+  const url = pathAndQuery.startsWith('http') ? pathAndQuery : BRAVE_ORIGIN + pathAndQuery;
   const response = await braveFetch(url, { signal, accept: '*/*' });
   const text = await response.text();
   if (!response.ok) throw braveHttpError(response.status, text);
@@ -271,7 +333,7 @@ async function braveFetchPageData(query, signal) {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error('Brave Leo returned a non-JSON page-data response (HTTP ' + response.status + ').');
+    throw new Error('Brave returned a non-JSON page-data response (HTTP ' + response.status + ').');
   }
   const merged = {};
   for (const node of parsed.nodes || []) {
@@ -282,11 +344,35 @@ async function braveFetchPageData(query, signal) {
       // A node this engine cannot decode must not hide the others.
     }
   }
-  if (!Object.keys(merged).length) throw new Error('Brave Leo page data had no settings node.');
+  if (!Object.keys(merged).length) throw new Error('Brave page data had no settings node.');
+  return merged;
+}
+
+async function braveFetchPageData(query, signal) {
+  const merged = await braveFetchDataJson('/ask/__data.json?q=' + encodeURIComponent(query) + '&x-sveltekit-invalidated=11', signal);
   if (merged.experimentalFlags && typeof merged.experimentalFlags === 'object') {
     braveDocumentUpload = merged.experimentalFlags.tapDocumentUpload === true;
   }
+  braveLastPageData = {
+    paid: merged.paid === true,
+    country: typeof merged.country === 'string' ? merged.country : null,
+    documentUploadEnabled: braveDocumentUpload,
+    experimentalFlags: merged.experimentalFlags && typeof merged.experimentalFlags === 'object' ? merged.experimentalFlags : null,
+    at: Date.now(),
+  };
   return merged;
+}
+
+function braveApplyParamOverrides(params, { hl = null, gogglesId = null } = {}) {
+  if (hl) {
+    const parts = String(hl).toLowerCase().split('-');
+    const lang = parts[0] || 'en';
+    const region = parts[1] || lang;
+    params.set('language', lang);
+    params.set('ui_lang', lang + '-' + region);
+  }
+  if (gogglesId) params.set('goggles_id', String(gogglesId));
+  return params;
 }
 
 function braveBuildParams(data) {
@@ -325,11 +411,11 @@ async function braveNewSymmetricKey() {
   return braveBytesToBase64Url(bytes);
 }
 
-async function braveNewConversation(query, { symmetricKey, research, pageData, signal }) {
+async function braveNewConversation(query, { symmetricKey, research, pageData, signal, hl = null, gogglesId = null }) {
   if (!pageData || !pageData.token) {
     throw new Error('Brave Leo did not return a signed search token for this question. Open ' + BRAVE_ORIGIN + '/ask in the bridge browser, load a question there once, then retry.');
   }
-  const params = braveBuildParams(pageData);
+  const params = braveApplyParamOverrides(braveBuildParams(pageData), { hl, gogglesId });
   params.set('symmetric_key', symmetricKey);
   params.set('source', 'home');
   if (research) params.set('enable_research', 'true');
@@ -354,7 +440,13 @@ async function braveConvertImageToJpeg(bytes, mimeType, maxDimension, quality) {
   if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
     throw new Error('Brave Leo image upload needs canvas image conversion, which this browser does not expose to the extension worker.');
   }
-  const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType || 'application/octet-stream' }));
+  const sourceBlob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(sourceBlob, { imageOrientation: 'from-image' });
+  } catch {
+    bitmap = await createImageBitmap(sourceBlob);
+  }
   try {
     const width = bitmap.width || 1;
     const height = bitmap.height || 1;
@@ -418,14 +510,15 @@ function braveCollectServiceResults(serviceResponse, label, bag) {
       counts[key] = results.length;
       for (const item of results) {
         if (!item || typeof item !== 'object') continue;
-        if (braveIsHttpUrl(item.url)) braveAddCitation(bag, { title: item.title || item.name, url: item.url, snippet: item.description || item.snippet });
+        const pageUrl = item.properties && braveIsHttpUrl(item.properties.url) ? item.properties.url : item.url;
+        if (braveIsHttpUrl(pageUrl)) braveAddCitation(bag, { title: item.title || item.name, url: pageUrl, snippet: item.description || item.snippet });
         const imageUrl = typeof item.img === 'string' ? item.img
           : typeof item.image === 'string' ? item.image
           : item.thumbnail && typeof item.thumbnail.src === 'string' ? item.thumbnail.src
           : typeof item.src === 'string' ? item.src
           : null;
-        if (imageUrl && (key === 'images' || item.img || item.thumbnail)) {
-          braveAddImage(bag, { url: imageUrl, alt: item.title || item.alt || '', kind: 'enrichment-image' });
+        if (imageUrl && (key === 'images' || label.includes('images') || item.img || item.thumbnail)) {
+          braveAddImage(bag, { url: imageUrl, alt: item.title || item.alt || '', kind: label.includes('images') ? 'similar-image' : 'enrichment-image' });
         }
       }
       continue;
@@ -452,6 +545,7 @@ function braveCollectServiceResults(serviceResponse, label, bag) {
 function braveNewBag() {
   return {
     text: '',
+    thinking: '',
     thinkingSummary: null,
     citations: [],
     citationUrls: new Set(),
@@ -463,6 +557,8 @@ function braveNewBag() {
     followups: null,
     usage: null,
     error: null,
+    researchQueries: [],
+    researchSteps: [],
     types: {},
     lines: 0,
   };
@@ -473,7 +569,17 @@ function braveHandleEvent(ev, bag) {
   const type = String(ev.type || '');
   bag.types[type] = (bag.types[type] || 0) + 1;
   if (type === 'text_delta' && typeof ev.delta === 'string') bag.text += ev.delta;
+  else if (type === 'thinking_delta' && typeof ev.delta === 'string' && bag.thinking.length < 8000) bag.thinking += ev.delta;
   else if (type === 'thinking_summary' && ev.summary) bag.thinkingSummary = String(ev.summary);
+  else if (type === 'research' && ev.event && typeof ev.event === 'object') {
+    const inner = ev.event;
+    const step = { event: String(inner.event || '') };
+    if (Array.isArray(inner.queries)) { bag.researchQueries.push(...inner.queries.map((q) => String(q))); step.queries = inner.queries.map((q) => String(q)); }
+    if (inner.query) step.query = String(inner.query);
+    if (typeof inner.urls === 'number') step.urls = inner.urls;
+    if (typeof inner.new_urls === 'number') step.newUrls = inner.new_urls;
+    if (bag.researchSteps.length < 30) bag.researchSteps.push(step);
+  }
   else if (type === 'inline_entity' && ev.name) bag.entities.push({ name: String(ev.name), about: ev.about ? String(ev.about) : null });
   else if (type === 'augment_with_inline_citation') braveAddCitation(bag, { title: ev.title, url: ev.url, snippet: ev.snippet });
   else if (type === 'initial_response') braveCollectServiceResults(ev.service_response, 'initial_response', bag);
@@ -530,30 +636,69 @@ async function braveRunTool(toolUse, { symmetricKey, liveConversation, signal, b
   bag.enrichments.push(summary);
 }
 
-async function braveStreamTurn({ conversationId, symmetricKey, query, params, research, signal, formData }) {
+async function braveStreamTurn({ conversationId, symmetricKey, query, params, research, signal, formData, quote = null, queryType = null, quoteContext = null, isEdit = false, stallTimeoutMs = BRAVE_STALL_MS }) {
   const bag = braveNewBag();
   const streamParams = new URLSearchParams(params);
   if (research) streamParams.set('enable_research', 'true');
   const isMultimodal = Boolean(formData);
   const url = BRAVE_ORIGIN + (isMultimodal ? '/api/tap/v1/stream_multimodal?' : '/api/tap/v1/stream?') + streamParams.toString();
   const referer = BRAVE_ORIGIN + '/ask?q=' + encodeURIComponent(query) + '&conversation=' + encodeURIComponent(conversationId);
-  const response = await braveFetch(url, {
-    method: 'POST',
-    signal,
-    accept: 'application/json',
-    contentType: isMultimodal ? null : 'application/json',
-    referer,
-    body: isMultimodal ? formData : JSON.stringify({ id: conversationId, query, symmetric_key: symmetricKey, is_edit: false }),
-  });
+  let response;
+  try {
+    response = await braveFetch(url, {
+      method: 'POST',
+      signal,
+      accept: 'application/json',
+      contentType: isMultimodal ? null : 'application/json',
+      referer,
+      body: isMultimodal ? formData : JSON.stringify({
+        id: conversationId,
+        query,
+        symmetric_key: symmetricKey,
+        ...(quote ? { quote } : {}),
+        ...(queryType ? { query_type: queryType } : {}),
+        ...(quoteContext ? { quote_context: quoteContext } : {}),
+        is_edit: Boolean(isEdit),
+      }),
+    });
+  } catch (err) {
+    if (err && typeof err === 'object') err.bag = bag;
+    throw err;
+  }
   if (!response.ok || !response.body) {
     const bodyText = await response.text().catch(() => '');
-    throw braveHttpError(response.status || 0, bodyText);
+    const err = braveHttpError(response.status || 0, bodyText);
+    err.bag = bag;
+    throw err;
   }
   const xConversation = response.headers.get('x-conversation');
-  const pendingTools = [];
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  // Bounded run_tool concurrency: enrichments resolve like the web UI mounts
+  // them, but a chatty stream must not fan out unbounded requests.
+  const toolQueue = [];
+  let toolActive = 0;
+  const pendingTools = [];
+  const scheduleTool = (toolUse) => {
+    toolQueue.push(toolUse);
+    const pump = () => {
+      while (toolActive < BRAVE_TOOL_CONCURRENCY && toolQueue.length) {
+        const next = toolQueue.shift();
+        toolActive += 1;
+        pendingTools.push(braveRunTool(next, {
+          symmetricKey,
+          liveConversation: xConversation || conversationId,
+          signal,
+          bag,
+        }).finally(() => {
+          toolActive -= 1;
+          pump();
+        }));
+      }
+    };
+    pump();
+  };
   const handleLine = (line) => {
     const trimmed = String(line || '').trim();
     if (!trimmed) return;
@@ -565,35 +710,79 @@ async function braveStreamTurn({ conversationId, symmetricKey, query, params, re
     }
     bag.lines += 1;
     braveHandleEvent(ev, bag);
-    if (ev && typeof ev === 'object' && ev.tool_use && !ev.service_response) {
-      pendingTools.push(braveRunTool(ev.tool_use, {
-        symmetricKey,
-        liveConversation: xConversation || conversationId,
-        signal,
-        bag,
-      }));
+    if (ev && typeof ev === 'object' && ev.tool_use && !ev.service_response) scheduleTool(ev.tool_use);
+  };
+  const readWithStallTimeout = async () => {
+    if (!stallTimeoutMs || stallTimeoutMs <= 0) return reader.read();
+    let stallTimer = null;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          stallTimer = setTimeout(() => {
+            const err = braveCodedError('Brave Leo stream stalled: no data for ' + Math.round(stallTimeoutMs / 1000) + 's.', 'brave_stall');
+            err.bag = bag;
+            reject(err);
+          }, stallTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
     }
   };
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let index;
-    while ((index = buffer.indexOf('\n')) >= 0) {
-      handleLine(buffer.slice(0, index));
-      buffer = buffer.slice(index + 1);
+  try {
+    for (;;) {
+      const { done, value } = await readWithStallTimeout();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        handleLine(buffer.slice(0, index));
+        buffer = buffer.slice(index + 1);
+      }
     }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+  } catch (err) {
+    try { await reader.cancel(); } catch { /* already closed */ }
+    if (err && typeof err === 'object' && !err.bag) err.bag = bag;
+    throw err;
   }
-  buffer += decoder.decode();
-  if (buffer.trim()) handleLine(buffer);
   await Promise.allSettled(pendingTools);
-  if (bag.error && !bag.text) throw new Error('Brave Leo stream error: ' + bag.error);
+  if (bag.error && !bag.text) {
+    const err = new Error('Brave Leo stream error: ' + bag.error);
+    err.bag = bag;
+    throw err;
+  }
   let answer = bag.text;
   if (bag.entities.length && answer.includes('****')) {
     let entityIndex = 0;
     answer = answer.replaceAll('****', () => (entityIndex < bag.entities.length ? bag.entities[entityIndex++].name : '**'));
   }
-  return { bag, answer: answer.trim(), xConversation: xConversation ? String(xConversation) : null };
+  answer = answer.trim();
+  if (!answer && bag.citations.length) {
+    // Contextual search turns return sources without prose; surface the top
+    // results as the answer instead of an empty string.
+    answer = bag.citations.slice(0, 10)
+      .map((citation, index) => (index + 1) + '. ' + (citation.title ? citation.title + ' — ' : '') + citation.url)
+      .join('\n');
+  }
+  return { bag, answer, xConversation: xConversation ? String(xConversation) : null };
+}
+
+function braveMergeBags(target, source) {
+  for (const citation of source.citations) braveAddCitation(target, citation);
+  for (const image of source.images) braveAddImage(target, image);
+  target.enrichments.push(...source.enrichments);
+  target.enrichmentCounts.push(...source.enrichmentCounts);
+  target.researchQueries.push(...source.researchQueries);
+  target.researchSteps.push(...source.researchSteps);
+  target.thinking += source.thinking;
+  if (source.thinkingSummary) target.thinkingSummary = source.thinkingSummary;
+  if (source.followups) target.followups = source.followups;
+  if (source.usage) target.usage = source.usage;
+  target.lines += source.lines;
+  for (const [type, count] of Object.entries(source.types)) target.types[type] = (target.types[type] || 0) + count;
 }
 
 function bravePublicLast(result) {
@@ -602,13 +791,24 @@ function bravePublicLast(result) {
   return { ...rest, hasSymmetricKey: Boolean(symmetricKey) };
 }
 
-async function braveAsk({ prompt, threadId = null, conversationId = null, symmetricKey = null, timeoutMs = null, attachments = [], research = false, deepSearch = false } = {}) {
-  const text = String(prompt || '').trim();
+function braveIsTextDocument(attachment, mimeType) {
+  const mime = String(mimeType || '').toLowerCase();
+  if (BRAVE_TEXT_DOC_MIMES.some((prefix) => mime.startsWith(prefix))) return true;
+  const name = String(attachment.name || attachment.filename || '').toLowerCase();
+  return BRAVE_TEXT_DOC_EXTENSIONS.some((ext) => name.endsWith(ext));
+}
+
+async function braveAsk({ prompt, threadId = null, conversationId = null, symmetricKey = null, timeoutMs = null, attachments = [], research = false, deepSearch = false, quote = null, queryType = null, quoteContext = null, isEdit = false, gogglesId = null, hl = null, autoFollowup = false, shareLink = false, url = null, stallTimeoutMs = null } = {}) {
+  let text = String(prompt || '').trim();
+  if (url) text = (text ? text + '\n\nPage: ' : 'Summarize this page: ') + String(url);
   const attachmentList = Array.isArray(attachments) ? attachments.filter(Boolean) : attachments ? [attachments] : [];
-  if (!text && !attachmentList.length) return { ok: false, error: 'Prompt is empty' };
+  if (!text && !attachmentList.length && !quote) return { ok: false, error: 'Prompt is empty' };
+  if (queryType && !BRAVE_QUERY_TYPES.has(String(queryType))) {
+    return { ok: false, error: 'Unknown Brave query_type: ' + queryType + '. Allowed: ' + [...BRAVE_QUERY_TYPES].join(', ') + '.', code: 'protocol' };
+  }
   if (braveBusy) return { ok: false, error: 'A Brave Leo query is already running' };
   if (attachmentList.length > 1) {
-    return { ok: false, error: 'Brave Leo accepts one image or one document per turn. Send a single attachment.', code: 'attachments' };
+    return { ok: false, error: 'Brave Leo reads only one image per turn (extra image_file fields are ignored by the model). Send a single attachment.', code: 'attachments' };
   }
 
   braveBusy = true;
@@ -621,6 +821,7 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
   const researchMode = Boolean(research || deepSearch);
   const key = threadId ? String(threadId) : conversationId ? String(conversationId) : null;
   braveCurrent = { threadId: key, started };
+  let documentUploadAttempted = false;
 
   try {
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -633,6 +834,10 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
     let session = key ? braveSessions.get(key) : null;
     if (!session && key && symmetricKey) {
       session = { conversationId: key, symmetricKey: String(symmetricKey), settings: null, flags: null, research: researchMode };
+    }
+    if (!session && key) {
+      const storedKey = await braveLoadConversationKey(key);
+      if (storedKey) session = { conversationId: key, symmetricKey: storedKey, settings: null, flags: null, research: researchMode };
     }
     if (key && !session) {
       return {
@@ -652,42 +857,79 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
     if (isImage && attachmentBytes.length > BRAVE_MAX_IMAGE_BYTES) {
       throw new Error('Brave Leo image uploads are limited to 10 MB (the web UI limit): ' + braveSafeFileName(attachment, 'image'));
     }
+    if (attachment && ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'].includes(attachmentMime)) {
+      throw new Error('Brave Leo cannot decode HEIC in this browser. Convert the image to JPEG or PNG first (for example with korsan_image read as MCP image content is not enough — use a converter), then retry.');
+    }
 
     // Fresh page data carries the settings, the single-use token for a new
-    // conversation, and the document-upload flag. A resumed thread can fall
-    // back to its stored settings if this fetch fails for a non-auth reason.
+    // conversation, and the document-upload flag. Follow-up turns reuse the
+    // session's stored settings (no request, no token needed); a 422 from
+    // Brave refreshes them below. A resumed thread can also fall back to
+    // its stored settings if this fetch fails for a non-auth reason.
+    const timings = { pageDataMs: 0, newConversationMs: 0, streamMs: 0 };
     let pageData = null;
-    try {
-      pageData = await braveFetchPageData(text || 'image', controller.signal);
-    } catch (err) {
-      if (followUp && session.settings && !(err && err.code === 'brave_challenge')) {
-        pageData = { ...session.settings };
-      } else {
-        throw err;
+    let usedCachedSettings = false;
+    if (followUp && session.settings) {
+      pageData = { ...session.settings, experimentalFlags: session.flags || undefined };
+      usedCachedSettings = true;
+    } else {
+      const pageStarted = Date.now();
+      try {
+        pageData = await braveFetchPageData(text || 'image', controller.signal);
+      } catch (err) {
+        if (followUp && session.settings && !(err && err.code === 'brave_challenge')) {
+          pageData = { ...session.settings, experimentalFlags: session.flags || undefined };
+          usedCachedSettings = true;
+        } else {
+          throw err;
+        }
       }
+      timings.pageDataMs = Date.now() - pageStarted;
     }
     if (braveStopRequested) return { ok: false, error: 'Stopped', elapsedMs: Date.now() - started };
 
+    // Document upload is flag-gated server-side. Text-like documents are
+    // inlined into the prompt instead of failing; binary documents (PDF,
+    // DOCX, ...) get a clear brave_document_disabled error.
+    let effectiveAttachment = attachment;
+    let inlinedDocument = null;
     if (attachment && !isImage && pageData && pageData.experimentalFlags && pageData.experimentalFlags.tapDocumentUpload === false) {
-      return {
-        ok: false,
-        code: 'brave_document_disabled',
-        error: 'Brave Leo document upload is disabled for this session (experimental flag tapDocumentUpload is off, so Brave rejects document_file with HTTP 400). Enable document upload on search.brave.com/ask for this profile, or send the content as text or as an image instead.',
-        elapsedMs: Date.now() - started,
-      };
+      if (braveIsTextDocument(attachment, attachmentMime)) {
+        const decoded = new TextDecoder().decode(attachmentBytes).slice(0, 60000);
+        inlinedDocument = { name: braveSafeFileName(attachment, 'document'), mimeType: attachmentMime || 'text/plain', size: attachmentBytes.length, kind: 'document-inline' };
+        text = (text ? text + '\n\n' : '') + '[Attached document: ' + inlinedDocument.name + ']\n' + decoded;
+        effectiveAttachment = null;
+        // A new conversation's signed token is bound to the query it was
+        // issued for; refresh page data so token.q matches the inlined text.
+        if (!followUp) {
+          pageData = await braveFetchPageData(text || 'image', controller.signal);
+        }
+      } else {
+        return {
+          ok: false,
+          code: 'brave_document_disabled',
+          error: 'Brave Leo document upload is disabled for this session (experimental flag tapDocumentUpload is off, so Brave rejects document_file with HTTP 400). Text documents are inlined automatically; for this binary document, convert it to text or send its contents as prompt text instead.',
+          elapsedMs: Date.now() - started,
+        };
+      }
     }
 
     let currentSymmetricKey = session ? session.symmetricKey : null;
-    let currentParams = braveBuildParams(pageData);
+    let currentParams = braveApplyParamOverrides(braveBuildParams(pageData), { hl, gogglesId });
     let currentId = session ? session.conversationId : null;
     if (!currentId) {
+      const newStarted = Date.now();
       currentSymmetricKey = await braveNewSymmetricKey();
       currentId = await braveNewConversation(text, {
         symmetricKey: currentSymmetricKey,
         research: researchMode,
         pageData,
         signal: controller.signal,
+        hl,
+        gogglesId,
       });
+      timings.newConversationMs = Date.now() - newStarted;
+      await braveStoreConversationKey(currentId, currentSymmetricKey);
     }
     if (braveStopRequested) return { ok: false, error: 'Stopped', elapsedMs: Date.now() - started };
 
@@ -696,56 +938,107 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
       form.append('id', currentId);
       form.append('query', text);
       form.append('symmetric_key', currentSymmetricKey);
-      form.append('is_edit', 'false');
+      if (quote) form.append('quote', String(quote));
+      if (queryType) form.append('query_type', String(queryType));
+      if (quoteContext) form.append('quote_context', String(quoteContext));
+      form.append('is_edit', String(Boolean(isEdit)));
       let uploaded = null;
-      if (attachment && isImage) {
+      if (effectiveAttachment && isImage) {
         const imageJpeg = await braveConvertImageToJpeg(attachmentBytes, attachmentMime, BRAVE_IMAGE_MAX_DIMENSION, 0.92);
         const thumbnailJpeg = await braveConvertImageToJpeg(attachmentBytes, attachmentMime, BRAVE_THUMBNAIL_MAX_DIMENSION, 0.85);
         form.append('image_file', new Blob([imageJpeg], { type: 'image/jpeg' }), 'image.jpg');
         form.append('thumbnail_file', new Blob([thumbnailJpeg], { type: 'image/jpeg' }), 'thumbnail.jpg');
-        uploaded = { name: braveSafeFileName(attachment, 'image'), mimeType: attachmentMime, size: attachmentBytes.length, kind: 'image' };
-      } else if (attachment) {
-        form.append('document_file', new Blob([attachmentBytes], { type: attachmentMime || 'application/octet-stream' }), braveSafeFileName(attachment, 'document'));
-        uploaded = { name: braveSafeFileName(attachment, 'document'), mimeType: attachmentMime || 'application/octet-stream', size: attachmentBytes.length, kind: 'document' };
+        uploaded = { name: braveSafeFileName(effectiveAttachment, 'image'), mimeType: attachmentMime, size: attachmentBytes.length, kind: 'image' };
+      } else if (effectiveAttachment) {
+        documentUploadAttempted = true;
+        form.append('document_file', new Blob([attachmentBytes], { type: attachmentMime || 'application/octet-stream' }), braveSafeFileName(effectiveAttachment, 'document'));
+        uploaded = { name: braveSafeFileName(effectiveAttachment, 'document'), mimeType: attachmentMime || 'application/octet-stream', size: attachmentBytes.length, kind: 'document' };
       }
       return { form, uploaded };
     };
 
-    let attempt = await buildForm();
-    let streamed;
-    try {
-      streamed = await braveStreamTurn({
-        conversationId: currentId,
-        symmetricKey: currentSymmetricKey,
-        query: text,
-        params: currentParams,
-        research: researchMode,
-        signal: controller.signal,
-        formData: attachment ? attempt.form : null,
-      });
-    } catch (err) {
-      // The web UI treats a 404 stream as an expired conversation and starts
-      // a fresh one with the same question. Do the same once for follow-ups.
-      if (!(followUp && err && err.httpStatus === 404)) throw err;
-      currentSymmetricKey = await braveNewSymmetricKey();
-      currentId = await braveNewConversation(text, {
-        symmetricKey: currentSymmetricKey,
-        research: researchMode,
-        pageData,
-        signal: controller.signal,
-      });
-      attempt = await buildForm();
-      streamed = await braveStreamTurn({
-        conversationId: currentId,
-        symmetricKey: currentSymmetricKey,
-        query: text,
-        params: currentParams,
-        research: researchMode,
-        signal: controller.signal,
-        formData: attachment ? attempt.form : null,
-      });
+    let attempt = { form: null, uploaded: null };
+    let streamed = null;
+    let reminted = false;
+    let refreshed = false;
+    let retriedTransient = false;
+    const streamStarted = Date.now();
+    for (;;) {
+      attempt = effectiveAttachment ? await buildForm() : { form: null, uploaded: null };
+      try {
+        streamed = await braveStreamTurn({
+          conversationId: currentId,
+          symmetricKey: currentSymmetricKey,
+          query: text,
+          params: currentParams,
+          research: researchMode,
+          signal: controller.signal,
+          formData: effectiveAttachment ? attempt.form : null,
+          quote,
+          queryType,
+          quoteContext,
+          isEdit,
+          stallTimeoutMs: stallTimeoutMs ?? BRAVE_STALL_MS,
+        });
+        break;
+      } catch (err) {
+        // The web UI treats a 404 stream as an expired conversation and starts
+        // a fresh one with the same question. Do the same once for follow-ups.
+        if (followUp && err && err.httpStatus === 404 && !reminted) {
+          reminted = true;
+          currentSymmetricKey = await braveNewSymmetricKey();
+          currentId = await braveNewConversation(text, {
+            symmetricKey: currentSymmetricKey,
+            research: researchMode,
+            pageData,
+            signal: controller.signal,
+            hl,
+            gogglesId,
+          });
+          await braveStoreConversationKey(currentId, currentSymmetricKey);
+          continue;
+        }
+        // Cached settings can go stale (user changed Brave settings); a 422
+        // refreshes page data once and retries with fresh params.
+        if (err && err.httpStatus === 422 && usedCachedSettings && !refreshed) {
+          refreshed = true;
+          pageData = await braveFetchPageData(text || 'image', controller.signal);
+          currentParams = braveApplyParamOverrides(braveBuildParams(pageData), { hl, gogglesId });
+          usedCachedSettings = false;
+          continue;
+        }
+        if (err && [502, 503, 504].includes(err.httpStatus) && !retriedTransient) {
+          retriedTransient = true;
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          continue;
+        }
+        throw err;
+      }
     }
+    timings.streamMs = Date.now() - streamStarted;
     if (braveStopRequested) return { ok: false, error: 'Stopped', elapsedMs: Date.now() - started };
+
+    // Optional auto-follow-up: ask the model's own suggested follow-up in the
+    // same conversation and merge its sources into this result.
+    let followupAnswer = null;
+    if (autoFollowup && !effectiveAttachment && streamed.bag.followups && streamed.bag.followups[0] && !braveStopRequested) {
+      try {
+        const followUpStreamed = await braveStreamTurn({
+          conversationId: streamed.xConversation || currentId,
+          symmetricKey: currentSymmetricKey,
+          query: streamed.bag.followups[0],
+          params: currentParams,
+          research: researchMode,
+          signal: controller.signal,
+          stallTimeoutMs: stallTimeoutMs ?? BRAVE_STALL_MS,
+        });
+        followupAnswer = followUpStreamed.answer;
+        braveMergeBags(streamed.bag, followUpStreamed.bag);
+        if (followUpStreamed.xConversation) streamed = { ...streamed, xConversation: followUpStreamed.xConversation };
+      } catch {
+        followupAnswer = null;
+      }
+    }
 
     const convId = streamed.xConversation || currentId;
     const settings = bravePickSettings(pageData);
@@ -758,8 +1051,11 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
     };
     braveSessions.set(convId, nextSession);
     if (key && key !== convId) braveSessions.set(key, nextSession);
+    await braveStoreConversationKey(convId, currentSymmetricKey);
 
     const bag = streamed.bag;
+    const askUrl = BRAVE_ORIGIN + '/ask?q=' + encodeURIComponent(text) + '&conversation=' + encodeURIComponent(convId);
+    const uploadedList = attempt.uploaded ? [attempt.uploaded] : inlinedDocument ? [inlinedDocument] : [];
     const result = {
       ok: true,
       answer: streamed.answer,
@@ -770,18 +1066,24 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
       enrichments: bag.enrichments,
       enrichmentCounts: bag.enrichmentCounts,
       followups: bag.followups || [],
+      followupAnswer,
       usage: bag.usage,
+      thinking: bag.thinking ? bag.thinking.slice(0, 4000) : null,
       thinkingSummary: bag.thinkingSummary,
-      attachments: attempt.uploaded ? [attempt.uploaded] : [],
-      attachmentCount: attempt.uploaded ? 1 : 0,
+      researchQueries: bag.researchQueries,
+      researchSteps: bag.researchSteps,
+      attachments: uploadedList,
+      attachmentCount: uploadedList.length,
       research: researchMode,
       researchMode: researchMode ? 'brave-leo-deep-research' : null,
       threadId: convId,
       conversationId: convId,
       symmetricKey: currentSymmetricKey,
       sessionKey: convId,
-      url: BRAVE_ORIGIN + '/ask?q=' + encodeURIComponent(text) + '&conversation=' + encodeURIComponent(convId),
+      url: askUrl,
+      shareUrl: shareLink ? askUrl + '#' + currentSymmetricKey : null,
       origin: BRAVE_ORIGIN,
+      timings: { ...timings, totalMs: Date.now() - started },
       elapsedMs: Date.now() - started,
     };
     bravePushEvent('stream', {
@@ -796,24 +1098,27 @@ async function braveAsk({ prompt, threadId = null, conversationId = null, symmet
     braveLast = result;
     return result;
   } catch (err) {
+    const partialText = err && err.bag && err.bag.text ? String(err.bag.text).trim() : '';
+    const partialFields = partialText ? { partialText, detail: { partialText } } : {};
     if (braveStopRequested) {
-      const result = { ok: false, error: 'Stopped', elapsedMs: Date.now() - started };
+      const result = { ok: false, error: 'Stopped', ...partialFields, elapsedMs: Date.now() - started };
       braveLast = result;
       return result;
     }
     if (timedOut) {
-      const result = { ok: false, error: 'Brave Leo did not answer within ' + Math.round(timeoutMs / 1000) + 's.', code: 'timeout', elapsedMs: Date.now() - started };
+      const result = { ok: false, error: 'Brave Leo did not answer within ' + Math.round(timeoutMs / 1000) + 's.', code: 'timeout', ...partialFields, elapsedMs: Date.now() - started };
       braveLast = result;
       return result;
     }
-    if (attachmentList.length && err && err.httpStatus === 400 && attachmentList[0] && !String(attachmentList[0].mimeType || attachmentList[0].mime || '').toLowerCase().startsWith('image/')) {
-      err.message = 'Brave Leo rejected the document upload (HTTP 400). Document upload is behind Brave\'s tapDocumentUpload experimental flag for this session; enable it on search.brave.com/ask or send the content as text instead.';
+    if (documentUploadAttempted && err && err.httpStatus === 400) {
+      err.message = 'Brave Leo rejected the document upload (HTTP 400). Document upload is behind Brave\'s tapDocumentUpload experimental flag for this session; text documents are inlined automatically, so send binary documents as extracted text instead.';
       err.code = 'brave_document_disabled';
     }
     const result = {
       ok: false,
       error: braveErrorText(err),
       ...(err && err.code ? { code: String(err.code) } : {}),
+      ...(err && err.code === 'brave_stall' ? partialFields : {}),
       elapsedMs: Date.now() - started,
     };
     bravePushEvent('error', { message: result.error, code: result.code || null });
@@ -835,6 +1140,232 @@ async function braveStop() {
   return { ok: true, stopped: wasRunning };
 }
 
+async function braveCookieSummary() {
+  try {
+    if (!korsanBrowser.cookies?.getAll) return { available: false, count: null, names: [], sessionInitialized: null };
+    const cookies = await korsanBrowser.cookies.getAll({ url: BRAVE_ORIGIN });
+    const names = cookies.map((cookie) => cookie.name).sort();
+    return { available: true, count: cookies.length, names, sessionInitialized: cookies.length > 0 };
+  } catch {
+    return { available: false, count: null, names: [], sessionInitialized: null };
+  }
+}
+
+function braveNormalizeSerpItem(item, vertical) {
+  let url = typeof item.url === 'string' ? item.url : item.properties && typeof item.properties.url === 'string' ? item.properties.url : '';
+  if (url.startsWith('/')) url = BRAVE_ORIGIN + url;
+  const title = item.title || item.name || item.full_title || url;
+  const snippet = item.description || item.snippet || '';
+  return {
+    title: String(title),
+    url,
+    ...(snippet ? { snippet: braveStripTags(String(snippet)).slice(0, 400) } : {}),
+    ...(item.thumbnail && typeof item.thumbnail.src === 'string' ? { thumbnail: item.thumbnail.src } : {}),
+    ...(item.age ? { age: String(item.age) } : {}),
+    ...(item.source ? { source: String(item.source && item.source.name ? item.source.name : item.source) } : {}),
+    kind: vertical,
+  };
+}
+
+function braveFindSerpResults(merged, vertical) {
+  const candidates = [];
+  const push = (arr) => { if (Array.isArray(arr) && arr.length) candidates.push(arr); };
+  if (vertical === 'news') {
+    push(merged.response?.news?.results);
+    push(merged.body?.response?.news?.results);
+  } else if (vertical === 'web') {
+    push(merged.body?.response?.web?.results);
+    push(merged.response?.web?.results);
+  } else {
+    push(merged.body?.response?.results);
+    push(merged.response?.results);
+  }
+  if (candidates.length) return candidates[0];
+  // Generic fallback for Brave markup changes: first array of url-bearing
+  // objects anywhere in the decoded payload (skipping settings/i18n trees).
+  let found = null;
+  const seen = new Set();
+  const walk = (obj, depth) => {
+    if (found || depth > 7 || obj === null || typeof obj !== 'object' || seen.has(obj)) return;
+    seen.add(obj);
+    if (Array.isArray(obj)) {
+      const first = obj[0];
+      if (first && typeof first === 'object' && (first.url || first.title || first.name || (first.properties && first.properties.url))) {
+        found = obj;
+        return;
+      }
+      obj.slice(0, 4).forEach((item) => walk(item, depth + 1));
+      return;
+    }
+    for (const [key, value] of Object.entries(obj)) {
+      if (key === 'i18n' || key === 'userAgent' || key === 'flags') continue;
+      walk(value, depth + 1);
+      if (found) return;
+    }
+  };
+  walk(merged, 0);
+  return found || [];
+}
+
+async function braveSearch({ query, vertical = 'web', count = 20 } = {}) {
+  const text = String(query || '').trim();
+  if (!text) return { ok: false, error: 'Query is empty' };
+  const kind = String(vertical || 'web').toLowerCase();
+  if (!['web', 'news', 'images', 'videos'].includes(kind)) {
+    return { ok: false, error: 'vertical must be web, news, images, or videos', code: 'protocol' };
+  }
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Brave search timeout')), 60000);
+  try {
+    const routeName = kind === 'web' ? 'search' : kind;
+    const path = '/' + routeName + '/__data.json?q=' + encodeURIComponent(text) + '&source=' + kind + '&x-sveltekit-invalidated=11';
+    const merged = await braveFetchDataJson(path, controller.signal);
+    const limit = Math.min(50, Math.max(1, Number(count) || 20));
+    const results = braveFindSerpResults(merged, kind)
+      .map((item) => braveNormalizeSerpItem(item, kind))
+      .filter((item) => item.url && item.title)
+      .slice(0, limit);
+    return {
+      ok: true,
+      query: text,
+      vertical: kind,
+      results,
+      url: BRAVE_ORIGIN + '/' + kind + '?q=' + encodeURIComponent(text),
+      elapsedMs: Date.now() - started,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: braveErrorText(err),
+      ...(err && err.code ? { code: String(err.code) } : {}),
+      elapsedMs: Date.now() - started,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function braveSerpVersionProbe() {
+  if (braveSerpVersion) return braveSerpVersion;
+  try {
+    // Public CDN asset with ACAO:* — credentialed reads are CORS-blocked.
+    const response = await braveFetch(BRAVE_CDN_ORIGIN + '/serp/v3/_app/version.json', { accept: 'application/json', credentials: 'omit' });
+    const text = await response.text();
+    try {
+      const parsed = JSON.parse(text);
+      braveSerpVersion = String(parsed.version || text).slice(0, 100);
+    } catch {
+      braveSerpVersion = text.trim().slice(0, 100);
+    }
+  } catch {
+    braveSerpVersion = null;
+  }
+  return braveSerpVersion;
+}
+
+async function braveProbe() {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Brave probe timeout')), 30000);
+  try {
+    const pageData = await braveFetchPageData('health check', controller.signal);
+    return {
+      ok: true,
+      engineBuild: BRAVE_ENGINE_BUILD,
+      at: Date.now(),
+      elapsedMs: Date.now() - started,
+      country: braveLastPageData?.country ?? null,
+      paid: braveLastPageData?.paid ?? null,
+      documentUploadEnabled: braveDocumentUpload,
+      experimentalFlags: braveLastPageData?.experimentalFlags ?? null,
+      hasToken: Boolean(pageData.token),
+      dnrInstalled: braveDnrState,
+      serpVersion: await braveSerpVersionProbe(),
+      sessionCookies: await braveCookieSummary(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: braveErrorText(err),
+      ...(err && err.code ? { code: String(err.code) } : {}),
+      engineBuild: BRAVE_ENGINE_BUILD,
+      dnrInstalled: braveDnrState,
+      documentUploadEnabled: braveDocumentUpload,
+      lastPageData: braveLastPageData,
+      elapsedMs: Date.now() - started,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function braveDiagnostics() {
+  return {
+    ok: true,
+    engineBuild: BRAVE_ENGINE_BUILD,
+    origin: BRAVE_ORIGIN,
+    dnrInstalled: braveDnrState,
+    documentUploadEnabled: braveDocumentUpload,
+    busy: braveBusy,
+    sessions: braveSessions.size,
+    lastPageData: braveLastPageData,
+    serpVersion: braveSerpVersion,
+    lastError: braveLast && braveLast.ok === false ? braveLast.error : null,
+    lastEvents: braveLastEvents.slice(-10),
+    current: braveCurrent ? { threadId: braveCurrent.threadId || null, started: braveCurrent.started } : null,
+  };
+}
+
+async function braveUnblock({ url = null } = {}) {
+  try {
+    if (!korsanBrowser.tabs?.query || !korsanBrowser.tabs?.reload) {
+      return { ok: false, error: 'The tabs API is unavailable in this browser.', code: 'extension' };
+    }
+    const tabs = await korsanBrowser.tabs.query({ url: 'https://search.brave.com/ask*' });
+    let target = null;
+    if (url) target = tabs.find((tab) => tab.url === url) || null;
+    target = target || tabs.find((tab) => tab.active) || tabs[0] || null;
+    if (!target || target.id === undefined || target.id === null) {
+      return {
+        ok: false,
+        error: 'No open Brave Ask tab found. Open ' + BRAVE_ORIGIN + '/ask in this browser first, complete the browser check there, then retry.',
+        code: 'brave_no_tab',
+      };
+    }
+    await korsanBrowser.tabs.reload(target.id);
+    return { ok: true, opened: target.url || null, tabId: target.id, message: 'Reloaded the Brave Ask tab so its browser check can run there.' };
+  } catch (err) {
+    return { ok: false, error: braveErrorText(err) };
+  }
+}
+
+async function braveThreads() {
+  const imported = await braveStorageGet(BRAVE_IMPORT_STORAGE_KEY);
+  const keys = await braveStorageGet(BRAVE_KEY_STORAGE_KEY);
+  const byId = new Map();
+  const list = imported && Array.isArray(imported.conversations) ? imported.conversations : [];
+  for (const item of list) {
+    if (!item || !item.id) continue;
+    const id = String(item.id);
+    byId.set(id, {
+      id,
+      query: String(item.query || ''),
+      ts: typeof item.ts === 'number' ? item.ts : null,
+      hasKey: Boolean(keys && typeof keys === 'object' && keys[id]),
+    });
+  }
+  if (keys && typeof keys === 'object') {
+    for (const id of Object.keys(keys)) {
+      if (!byId.has(id)) byId.set(id, { id, query: '', ts: null, hasKey: true });
+    }
+  }
+  return {
+    ok: true,
+    threads: [...byId.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 100),
+  };
+}
+
 async function braveStatus() {
   return {
     mode: 'api',
@@ -842,9 +1373,15 @@ async function braveStatus() {
     origin: BRAVE_ORIGIN,
     surface: 'Brave Leo (Ask Brave)',
     // Brave Search has no Leo login of its own; the session is the browser
-    // profile's Brave Search cookies. No stable probe is used.
+    // profile's Brave Search cookies. Cookie names (never values) tell
+    // whether a Brave Search session was ever initialized in this profile.
     loggedIn: null,
+    paid: braveLastPageData?.paid ?? null,
+    country: braveLastPageData?.country ?? null,
     documentUploadEnabled: braveDocumentUpload,
+    dnrInstalled: braveDnrState,
+    serpVersion: braveSerpVersion,
+    sessionCookies: await braveCookieSummary(),
     busy: braveBusy,
     last: bravePublicLast(braveLast),
     lastPatch: braveLastPatch,
@@ -858,4 +1395,9 @@ self.BraveEngine = {
   ask: braveAsk,
   status: braveStatus,
   stop: braveStop,
+  unblock: braveUnblock,
+  diagnostics: braveDiagnostics,
+  probe: braveProbe,
+  threads: braveThreads,
+  search: braveSearch,
 };
