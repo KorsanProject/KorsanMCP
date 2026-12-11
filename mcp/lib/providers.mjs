@@ -39,6 +39,15 @@ export const PROVIDER_INFO = {
     defaultTimeoutMs: DEFAULTS.webTimeoutMs,
     fallback: null,
   },
+  brave: {
+    key: "brave",
+    label: "Brave Leo (Ask Brave)",
+    role: "web",
+    model: MODELS.brave,
+    caps: { threads: true, contracts: false, files: false, attachments: true, images: true, effort: false, runJs: false, models: false, unblock: false, diagnostics: false },
+    defaultTimeoutMs: DEFAULTS.webTimeoutMs,
+    fallback: null,
+  },
 };
 
 // Failures that mean "this provider is unavailable right now" and are worth
@@ -53,7 +62,10 @@ export const NO_FALLBACK_CODES = new Set(["no_extension", "bridge", "protocol", 
 
 export const HINTS = {
   no_extension: "Run korsan-mcp setup extension --install in the same desktop session as your open browser. Keep the browser open and signed in.",
-  auth: "Open the provider site in the browser that runs Korsan MCP Bridge and sign in directly (claude.ai, chat.qwen.ai / www.qwen.com, hark.com/chat, or google.com).",
+  auth: "Open the provider site in the browser that runs Korsan MCP Bridge and sign in directly (claude.ai, chat.qwen.ai / www.qwen.com, hark.com/chat, google.com, or search.brave.com).",
+  brave_challenge: "Brave Leo asked for a browser check (HTTP 429 challenge). Open https://search.brave.com/ask in the browser that runs Korsan MCP Bridge, complete the check or ask a question there, then retry.",
+  brave_rate_limited: "Brave Leo rate-limited this session (HTTP 429). Wait a little and retry; if it repeats, open https://search.brave.com/ask in the bridge browser and check it answers there.",
+  brave_document_disabled: "Brave Leo document upload is behind Brave's tapDocumentUpload experimental flag for this session. Enable document upload on https://search.brave.com/ask for this profile, or send the content as text or as an image instead.",
   risk: "The provider raised a browser/captcha check. Call korsan_unblock with the same provider so an already-open tab refreshes, pass the check there, then retry. No tab is ever opened for you.",
   model_limit: "The requested model is not available on the signed-in account. Call korsan_models to list what the account can use.",
   quota: "The account hit a usage or rate limit. Wait for the reset window shown in the error, or let korsan_prompt fall back to Qwen.",

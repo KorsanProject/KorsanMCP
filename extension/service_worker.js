@@ -7,6 +7,7 @@ if (typeof importScripts === "function") {
     "engines/claude.js",
     "engines/qwen.js",
     "engines/googleai.js",
+    "engines/brave.js",
     "engines/hark.js",
     "bridge.js",
   );
@@ -31,7 +32,7 @@ korsanBrowser.alarms.onAlarm.addListener((alarm) => {
 });
 
 // Clicking the toolbar icon never opens a tab: it only flashes how many of the
-// four providers report a signed-in session.
+// five providers report a signed-in session.
 korsanBrowser.action.onClicked.addListener(async () => {
   try {
     const providers = await self.KorsanBridge.providers();

@@ -1,6 +1,6 @@
 "use strict";
 
-// One WebSocket for four engines. Every RPC names its provider, and this file
+// One WebSocket for five engines. Every RPC names its provider, and this file
 // dispatches to the matching self.*Engine. Loaded by service_worker.js with
 // importScripts(), so there is no bundler and no build step.
 (function (root) {
@@ -13,6 +13,7 @@
     qwen: () => root.QwenEngine,
     hark: () => root.HarkEngine,
     googleai: () => root.GoogleAiEngine,
+    brave: () => root.BraveEngine,
   };
 
   // Only the operations the MCP server actually calls.
@@ -21,6 +22,7 @@
     qwen: ["ask", "status", "models", "stop", "unblock", "diagnostics", "probe", "site", "chats", "pinnedChats", "library"],
     hark: ["ask", "status", "stop"],
     googleai: ["ask", "status", "stop", "fetchImage"],
+    brave: ["ask", "status", "stop"],
   };
 
   let socket = null;

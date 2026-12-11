@@ -240,7 +240,7 @@ export function shapeAttachments(items, provider) {
   if (provider === "qwen") {
     return list.map((item) => ({ name: item.name, mime: item.mime, size: item.size, bytes: item.base64 }));
   }
-  if (provider === "googleai") {
+  if (provider === "googleai" || provider === "brave") {
     return list.map((item) => ({ name: item.name, mimeType: item.mime, size: item.size, bytes: item.base64 }));
   }
   // hark

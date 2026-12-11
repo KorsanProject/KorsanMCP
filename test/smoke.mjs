@@ -44,6 +44,7 @@ check("service-worker scope has no duplicate declarations", () => {
     "extension/engines/claude.js",
     "extension/engines/qwen.js",
     "extension/engines/googleai.js",
+    "extension/engines/brave.js",
     "extension/engines/hark.js",
     "extension/bridge.js",
   ].map(read);
@@ -68,6 +69,7 @@ function createEngineSandbox() {
     URLSearchParams,
     FormData,
     File,
+    Blob,
     AbortController,
     chrome: {
       action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
@@ -122,7 +124,7 @@ check("Hark only returns answers tied to the current request", async () => {
   }
 });
 
-check("all four engines load into one extension scope", () => {
+check("all five engines load into one extension scope", () => {
   const sandbox = createEngineSandbox();
   for (const file of [
     "extension/browser-api.js",
@@ -130,12 +132,13 @@ check("all four engines load into one extension scope", () => {
     "extension/engines/claude.js",
     "extension/engines/qwen.js",
     "extension/engines/googleai.js",
+    "extension/engines/brave.js",
     "extension/engines/hark.js",
     "extension/bridge.js",
   ]) {
     vm.runInContext(read(file), sandbox, { filename: file });
   }
-  for (const engine of ["ClaudeEngine", "QwenEngine", "GoogleAiEngine", "HarkEngine"]) {
+  for (const engine of ["ClaudeEngine", "QwenEngine", "GoogleAiEngine", "BraveEngine", "HarkEngine"]) {
     assert.equal(typeof sandbox[engine].ask, "function", engine + ".ask missing");
   }
   assert.equal(typeof sandbox.KorsanBridge.connect, "function");
@@ -172,12 +175,14 @@ check("DNR rule ids do not collide", () => {
   assert.match(read("extension/engines/qwen.js"), /const QWEN_DNR_RULE_IDS\s*=\s*\[101,\s*102\]/);
   assert.match(read("extension/engines/qwen.js"), /id:\s*101,/);
   assert.match(read("extension/engines/qwen.js"), /id:\s*102,/);
+  assert.match(read("extension/engines/brave.js"), /const BRAVE_DNR_RULE_IDS\s*=\s*\[501\]/);
+  assert.match(read("extension/engines/brave.js"), /id:\s*501,/);
 });
 
 check("manifest covers every provider host", () => {
   const manifest = JSON.parse(read("extension/manifest.json"));
   const hosts = manifest.host_permissions.join(" ");
-  for (const host of ["claude.ai", "qwen.ai", "qwen.com", "hark.com", "google.com", "127.0.0.1"]) {
+  for (const host of ["claude.ai", "qwen.ai", "qwen.com", "hark.com", "google.com", "search.brave.com", "127.0.0.1"]) {
     assert.ok(hosts.includes(host), "missing host permission " + host);
   }
   for (const permission of ["alarms", "cookies", "declarativeNetRequest", "storage", "tabs"]) {
@@ -241,6 +246,164 @@ check("Google AI encodes inline images without duplicating the data URL", async 
   assert.equal(image.size, bytes.length);
   assert.equal(image.base64, base64);
   assert.equal(image.url, undefined);
+});
+
+function bravePageDataPayload(query) {
+  const settings = [
+    { searchLang: 1, country: 2, language: 3, safesearch: 4, forceSafesearch: 5, units: 6, useLocation: 7, geoLocation: 8, premiumCookieName: 9 },
+    "en", "us", "en-us", "moderate", false, "metric", true, "37.847x27.954", "__Secure-sku#brave-search-premium",
+  ];
+  const page = [
+    { token: 1, page: 5, experimentalFlags: 6 },
+    { q: 2, nonce: 3, sig: 4 },
+    query, "test-nonce", "test-sig", "tap", { tapDocumentUpload: 7 }, false,
+  ];
+  return JSON.stringify({ type: "data", nodes: [{ type: "data", data: settings }, { type: "data", data: page }] });
+}
+
+function loadBraveEngine(sandbox) {
+  vm.runInContext(read("extension/browser-api.js"), sandbox);
+  vm.runInContext(read("extension/engines/brave.js"), sandbox);
+  return sandbox.BraveEngine;
+}
+
+check("Brave Leo decodes tap page data, streams NDJSON, resolves tools and adopts the rotated conversation", async () => {
+  const sandbox = createEngineSandbox();
+  let newCount = 0;
+  let streamCount = 0;
+  const streamBodies = [];
+  const runToolBodies = [];
+  const ndjson = [
+    { type: "initial_response", service_response: { web: { results: [
+      { title: "Paris - Wikipedia", url: "https://en.wikipedia.org/wiki/Paris", description: "capital" },
+      { title: "Britannica", url: "https://www.britannica.com/place/France" },
+    ] } } },
+    { type: "text_start" },
+    { type: "text_delta", delta: "Paris is the capital of France." },
+    { type: "augment_with_infobox", query: "Paris, capital of France", service_response: null, tool_use: { type: "tool_use", id: null, name: "augment_with_infobox", arguments: { q: "Paris, capital of France" }, signed_params: { conversation: "conv-1", index: 0, q: "Paris, capital of France", sig: "x", nonce: "y" } } },
+    { type: "augment_with_inline_citation", url: "https://www.britannica.com/place/France", title: "France | Britannica", snippet: "Its capital is Paris." },
+    { type: "followups", followups: ["What else?"] },
+    { type: "usage", prompt_tokens: 10, completion_tokens: 5, reasoning_tokens: 0 },
+  ].map((event) => JSON.stringify(event)).join("\n") + "\n";
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") {
+      newCount += 1;
+      assert.equal(parsed.searchParams.get("nonce"), "test-nonce");
+      assert.equal(parsed.searchParams.get("sig"), "test-sig");
+      assert.equal(parsed.searchParams.get("language"), "en");
+      assert.equal(parsed.searchParams.get("geoloc"), "37.847x27.954");
+      assert.match(parsed.searchParams.get("symmetric_key") || "", /^[A-Za-z0-9_-]{43}$/);
+      return new Response(JSON.stringify({ id: "conv-1" }), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/stream") {
+      streamCount += 1;
+      streamBodies.push(JSON.parse(options.body));
+      const headers = { "Content-Type": "text/event-stream; charset=utf-8" };
+      if (streamCount === 1) headers["X-Conversation"] = "conv-2";
+      return new Response(ndjson, { headers });
+    }
+    if (parsed.pathname === "/api/tap/v1/run_tool") {
+      runToolBodies.push(JSON.parse(options.body));
+      assert.equal(parsed.searchParams.get("live_conversation"), "conv-2");
+      return new Response(JSON.stringify([{
+        type: "augment_with_infobox",
+        query: { original: "Paris" },
+        service_response: { title: "Paris", url: "https://en.wikipedia.org/wiki/Paris", found_in_urls: ["https://example.com/paris"], images: [{ src: "https://img.example/paris.jpg" }] },
+      }]), { headers: { "Content-Type": "application/json" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const result = await BraveEngine.ask({ prompt: "What is the capital of France?", timeoutMs: 10000 });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.answer, "Paris is the capital of France.");
+  assert.equal(result.threadId, "conv-2");
+  assert.equal(result.symmetricKey.length, 43);
+  assert.equal(result.citations.map((citation) => citation.url).join(","), [
+    "https://en.wikipedia.org/wiki/Paris",
+    "https://www.britannica.com/place/France",
+    "https://example.com/paris",
+  ].join(","));
+  assert.equal(result.images[0].url, "https://img.example/paris.jpg");
+  assert.equal(result.enrichments[0].type, "augment_with_infobox");
+  assert.equal(result.enrichments[0].counts.found_in_urls, 1);
+  assert.equal(result.followups.join(","), "What else?");
+  assert.equal(result.usage.promptTokens, 10);
+  assert.equal(streamBodies[0].id, "conv-1");
+  assert.equal(streamBodies[0].symmetric_key, result.symmetricKey);
+  assert.equal(runToolBodies[0].name, "augment_with_infobox");
+
+  const followUp = await BraveEngine.ask({ prompt: "And in one sentence?", threadId: "conv-2", symmetricKey: result.symmetricKey, timeoutMs: 10000 });
+  assert.equal(followUp.ok, true, followUp.error);
+  assert.equal(newCount, 1);
+  assert.equal(streamBodies[1].id, "conv-2");
+  const publicLast = (await BraveEngine.status()).last;
+  assert.equal(publicLast.hasSymmetricKey, true);
+  assert.equal(Object.hasOwn(publicLast, "symmetricKey"), false);
+});
+
+check("Brave Leo sends a resized image plus thumbnail through stream_multimodal", async () => {
+  const sandbox = createEngineSandbox();
+  sandbox.createImageBitmap = async () => ({ width: 800, height: 600, close() {} });
+  sandbox.OffscreenCanvas = class {
+    constructor(width, height) { this.width = width; this.height = height; }
+    getContext() { return { drawImage() {} }; }
+    async convertToBlob() { return new Blob(["jpeg-bytes"], { type: "image/jpeg" }); }
+  };
+  let captured = null;
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-img" }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream_multimodal") {
+      captured = options.body;
+      const body = JSON.stringify({ type: "text_delta", delta: "The image contains the text BRAVE LEO TEST 42." }) + "\n";
+      return new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const result = await BraveEngine.ask({
+    prompt: "Describe this image.",
+    attachments: [{ name: "shot.png", mimeType: "image/png", bytes: Buffer.from([1, 2, 3]).toString("base64") }],
+    timeoutMs: 10000,
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.match(result.answer, /BRAVE LEO TEST 42/);
+  assert.equal(result.attachments[0].kind, "image");
+  assert.equal(captured.get("id"), "conv-img");
+  assert.equal(captured.get("query"), "Describe this image.");
+  assert.equal(captured.get("image_file").name, "image.jpg");
+  assert.equal(captured.get("thumbnail_file").name, "thumbnail.jpg");
+});
+
+check("Brave Leo reports disabled document upload instead of sending the document", async () => {
+  const sandbox = createEngineSandbox();
+  let streamCalls = 0;
+  sandbox.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    streamCalls += 1;
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const result = await BraveEngine.ask({
+    prompt: "Summarize this document.",
+    attachments: [{ name: "notes.txt", mimeType: "text/plain", bytes: Buffer.from("hello brave").toString("base64") }],
+    timeoutMs: 10000,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "brave_document_disabled");
+  assert.match(result.error, /tapDocumentUpload/);
+  assert.equal(streamCalls, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -319,6 +482,7 @@ async function waitForBridge() {
 let claudeMode = "ok";
 let seen = [];
 let lastGoogleRequest;
+let lastBraveRequest;
 let lastClaudeRequest;
 let harkAnswer = "HARK DID THE BROWSER WORK\nKORSAN_TASK_STATUS: completed";
 const earlierHarkAnswer = "An earlier Hark request succeeded.";
@@ -400,6 +564,28 @@ function stubEngines() {
         const bytes = oversized || url.endsWith("/large.png") ? Buffer.alloc(size, 42) : Buffer.from([137, 80, 78]);
         return { ok: true, url, mimeType: "image/png", size: oversized ? 3 : bytes.length, base64: bytes.toString("base64") };
       },
+    },
+    BraveEngine: {
+      ask: async (args) => {
+        record("brave", "ask");
+        lastBraveRequest = args;
+        if (!args.prompt) return { ok: false, error: "Prompt is empty" };
+        const continued = Boolean(args.threadId || args.conversationId);
+        return {
+          ok: true,
+          answer: "BRAVE LEO ANSWER",
+          citations: [{ title: "Example", url: "https://example.com/brave" }],
+          images: [{ url: "https://example.com/brave.png", kind: "enrichment-image" }],
+          followups: ["Follow-up?"],
+          usage: { promptTokens: 10, completionTokens: 5, reasoningTokens: 0 },
+          threadId: continued ? args.threadId : "brave-conv-1",
+          conversationId: continued ? args.threadId : "brave-conv-1",
+          symmetricKey: "brave-symmetric-key-0000000000000000001",
+          elapsedMs: 9,
+        };
+      },
+      status: async () => ({ mode: "api", busy: false, last: null }),
+      stop: async () => ({ ok: true, stopped: true }),
     },
   };
 }
@@ -600,6 +786,7 @@ check("PC HTTP requires a token and exposes only scoped file tools", async () =>
 });
 
 let claudeThread = null;
+let braveThread = null;
 
 check("korsan_consult gives advice with a task alone and routes source requests to Google AI", async () => {
   const start = seen.length;
@@ -636,10 +823,10 @@ check("korsan_consult forwards grounding context and reuses the Qwen fallback", 
   }
 });
 
-check("status reports all four providers", async () => {
+check("status reports all five providers", async () => {
   const result = await tool("korsan_status", {});
   assert.equal(result.structuredContent.bridge.extension_connected, true);
-  assert.deepEqual(result.structuredContent.connected_providers.sort(), ["claude", "googleai", "hark", "qwen"]);
+  assert.deepEqual(result.structuredContent.connected_providers.sort(), ["brave", "claude", "googleai", "hark", "qwen"]);
   assert.deepEqual(result.structuredContent.providers.hark, { connected: true, loggedIn: true, busy: false });
   assert.ok(!result.content[0].text.includes(earlierHarkAnswer));
   const response = await fetch("http://127.0.0.1:" + PORT + "/health");
@@ -796,6 +983,51 @@ check("korsan_reply routes Google AI threads and attachments back to Google AI",
   assert.equal(lastGoogleRequest.mstk, "gmstk-1");
 });
 
+check("korsan_web provider brave returns a Brave Leo answer, sources and followups", async () => {
+  const result = await tool("korsan_web", { prompt: "what is the capital of France", provider: "brave", timeout_ms: 30000 });
+  assert.match(result.content[0].text, /BRAVE LEO ANSWER/);
+  assert.match(result.content[0].text, /Example.*https:\/\/example\.com\/brave/);
+  assert.equal(result.structuredContent.provider, "brave");
+  assert.equal(result.structuredContent.sources[0].url, "https://example.com/brave");
+  assert.equal(result.structuredContent.images[0].url, "https://example.com/brave.png");
+  assert.equal(result.structuredContent.brave_conversation_id, "brave-conv-1");
+  assert.equal(result.structuredContent.google_thread_id, null);
+  assert.deepEqual(result.structuredContent.followups, ["Follow-up?"]);
+  assert.equal(result.structuredContent.usage.promptTokens, 10);
+  assert.match(result.structuredContent.thread_id, /^kor-/);
+  assert.equal(lastBraveRequest.symmetricKey, null);
+  assert.equal(lastBraveRequest.research, false);
+  braveThread = result.structuredContent.thread_id;
+});
+
+check("korsan_reply continues a Brave Leo thread with its symmetric key", async () => {
+  const result = await tool("korsan_reply", {
+    thread_id: braveThread,
+    message: "and in one sentence?",
+    cwd: path.join(root, "extension"),
+    attachments: [path.join("icons", "icon16.png")],
+    timeout_ms: 30000,
+  });
+  assert.match(result.content[0].text, /BRAVE LEO ANSWER/);
+  assert.equal(result.structuredContent.provider, "brave");
+  assert.equal(result.structuredContent.thread_id, braveThread);
+  assert.equal(result.structuredContent.brave_conversation_id, "brave-conv-1");
+  assert.deepEqual(result.structuredContent.attachments, ["icon16.png"]);
+  assert.equal(lastBraveRequest.threadId, "brave-conv-1");
+  assert.equal(lastBraveRequest.symmetricKey, "brave-symmetric-key-0000000000000000001");
+  assert.equal(lastBraveRequest.attachments[0].mimeType, "image/png");
+});
+
+check("korsan_web rejects unknown web providers and korsan_prompt keeps Brave threads off Claude", async () => {
+  const rejected = await tool("korsan_web", { prompt: "anything", provider: "bing", timeout_ms: 30000 });
+  assert.equal(rejected.isError, true);
+  assert.equal(rejected.structuredContent.code, "protocol");
+  assert.match(rejected.structuredContent.error, /provider must be googleai or brave/);
+  const prompt = await tool("korsan_prompt", { task: "continue the brave thread", thread_id: braveThread, contract: "none" });
+  assert.equal(prompt.isError, true);
+  assert.match(prompt.structuredContent.error, /korsan_reply/);
+});
+
 check("korsan_agent delegates to Hark and returns the conversation id", async () => {
   const result = await tool("korsan_agent", { task: "open the site and check the price", timeout_ms: 30000 });
   assert.match(result.content[0].text, /HARK DID THE BROWSER WORK/);
@@ -887,7 +1119,7 @@ check("korsan_unblock and korsan_stop reach the right provider", async () => {
   const unblock = await tool("korsan_unblock", { provider: "qwen" });
   assert.match(unblock.content[0].text, /Qwen tab/);
   const stop = await tool("korsan_stop", { provider: "all" });
-  for (const provider of ["claude", "qwen", "hark", "googleai"]) {
+  for (const provider of ["claude", "qwen", "hark", "googleai", "brave"]) {
     assert.equal(stop.structuredContent.stop[provider].ok, true);
   }
 });

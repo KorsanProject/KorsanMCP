@@ -1,6 +1,6 @@
 # Install KorsanMCP
 
-Keep the desktop browser you use for Claude, Qwen, Hark, or Google AI Mode open. The installer configures your MCP client and sets up the extension in that browser's open profile. With several browsers open, bring the one you want to the foreground.
+Keep the desktop browser you use for Claude, Qwen, Hark, Google AI Mode, or Brave Leo open. The installer configures your MCP client and sets up the extension in that browser's open profile. With several browsers open, bring the one you want to the foreground.
 
 ## Install from an agent
 

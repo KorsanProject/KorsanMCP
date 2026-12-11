@@ -2,7 +2,7 @@ import { contractInstruction } from "./contracts.mjs";
 
 export const WEB_TOOL_ROUTING = [
   "Call `korsan_web` before answering questions that depend on current facts such as latest releases, prices, news, schedules, or updated documentation. Use it to verify claims with sources when asked. Follow the user's source restrictions.",
-  "For a text description or transcription of an image, call `korsan_web` with a specific `prompt` and local file paths in `images`. KorsanMCP's Google AI Mode reads the images and returns text for models that cannot view images.",
+  "For a text description or transcription of an image, call `korsan_web` with a specific `prompt` and local file paths in `images`. KorsanMCP's Google AI Mode reads the images and returns text for models that cannot view images. Set `provider: 'brave'` on `korsan_web` to use Brave Leo instead; it reads one attached image per turn, returns follow-up questions and enrichment sources, and supports `deep: true` deep research.",
   "Set `include_html: false` for a compact answer. Cite the source URLs for web claims and say what could not be verified when evidence is missing.",
 ];
 

@@ -1,7 +1,7 @@
 {
   "name": "korsan-mcp",
-  "version": "2.6.0",
-  "description": "One MCP server and a browser extension for Chromium and Firefox families, with Claude, Qwen, Hark, and Google AI Mode.",
+  "version": "2.7.0",
+  "description": "One MCP server and a browser extension for Chromium and Firefox families, with Claude, Qwen, Hark, Google AI Mode, and Brave Leo.",
   "author": "KorsanProject",
   "repository": {
     "type": "git",
@@ -35,7 +35,7 @@
   "scripts": {
     "start": "node mcp/server.mjs",
     "test": "node test/setup.mjs && node test/pc.mjs && node --experimental-websocket test/smoke.mjs",
-    "check": "node --check mcp/server.mjs && node --check mcp/setup.mjs && node --check mcp/lib/browser-setup.mjs && node --check mcp/lib/bridge.mjs && node --check mcp/lib/ws.mjs && node --check mcp/lib/files.mjs && node --check mcp/lib/threads.mjs && node --check mcp/lib/providers.mjs && node --check shared/protocol.mjs && node --check shared/contracts.mjs && node --check shared/prompt.mjs && node --check extension/browser-api.js && node --check extension/bridge.js && node --check extension/service_worker.js && node --check extension/sse.js && node --check extension/engines/claude.js && node --check extension/engines/qwen.js && node --check extension/engines/googleai.js && node --check extension/engines/hark.js && node --check extension/capture-main.js && node --check extension/capture-bridge.js && node --check mcp/lib/pc-files.mjs && node --check mcp/lib/pc-jobs.mjs && node --check mcp/lib/pc-desktop.mjs && node --check mcp/lib/pc-http.mjs && node --check mcp/lib/child-env.mjs && node --check mcp/lib/tool-error.mjs && node --check mcp/pc/scripts/macos-input.js"
+    "check": "node --check mcp/server.mjs && node --check mcp/setup.mjs && node --check mcp/lib/browser-setup.mjs && node --check mcp/lib/bridge.mjs && node --check mcp/lib/ws.mjs && node --check mcp/lib/files.mjs && node --check mcp/lib/threads.mjs && node --check mcp/lib/providers.mjs && node --check shared/protocol.mjs && node --check shared/contracts.mjs && node --check shared/prompt.mjs && node --check extension/browser-api.js && node --check extension/bridge.js && node --check extension/service_worker.js && node --check extension/sse.js && node --check extension/engines/claude.js && node --check extension/engines/qwen.js && node --check extension/engines/googleai.js && node --check extension/engines/brave.js && node --check extension/engines/hark.js && node --check extension/capture-main.js && node --check extension/capture-bridge.js && node --check mcp/lib/pc-files.mjs && node --check mcp/lib/pc-jobs.mjs && node --check mcp/lib/pc-desktop.mjs && node --check mcp/lib/pc-http.mjs && node --check mcp/lib/child-env.mjs && node --check mcp/lib/tool-error.mjs && node --check mcp/pc/scripts/macos-input.js"
   },
   "engines": {
     "node": ">=20"

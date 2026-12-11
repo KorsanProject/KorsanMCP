@@ -8,11 +8,12 @@
 - **Qwen4-Max** — Claude yoksa otomatik fallback.
 - **Hark** — kendi VM/tarayıcısı olan agentic AI; gerçek tarayıcı işleri için.
 - **Google AI Mode** — güncel, kaynaklı cevaplar ve görsel işleri.
+- **Brave Leo (Ask Brave)** — takip sorulu kaynaklı cevaplar, tur başına bir görsel ve derin araştırma.
 
 ## Gereksinimler
 
 - Node 20+ (`node -v`)
-- Chromium veya Firefox tabanlı uyumlu bir masaüstü tarayıcısında claude.ai, qwen.com, hark.com/chat ya da google.com oturumu
+- Chromium veya Firefox tabanlı uyumlu bir masaüstü tarayıcısında claude.ai, qwen.com, hark.com/chat ya da google.com oturumu; Brave Leo için search.brave.com/ask üzerinde bir Brave Search oturumu (ayrı giriş gerekmez)
 
 ## Kurulum
 
@@ -99,7 +100,7 @@ Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekra
 
 Çalışan bir KorsanMCP köprüsünü birden fazla MCP istemcisi paylaşabilir. İstemci port çakışması raporluyorsa KorsanMCP'yi güncelle ve istemciyi yeniden başlat.
 
-1. `korsan_status` → `bridge.extension_connected: true`, 4 sağlayıcı.
+1. `korsan_status` → `bridge.extension_connected: true`, 5 sağlayıcı.
 2. `korsan_prompt { "task": "tek cümleyle merhaba de", "contract": "none" }` → `provider: claude`.
 3. `korsan_web { "prompt": "bugünün tarihi ne" }` → kaynaklı cevap.
 
@@ -109,8 +110,8 @@ Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekra
 |---|---|
 | `korsan_consult` | Bir soru ve isteğe bağlı bağlamla ikinci görüş alır. Güncel kaynak için `need` alanına `web` ver. |
 | `korsan_prompt` | Dosya bağlamıyla plan, kod incelemesi veya kod ister. Claude kullanılamazsa Qwen’e geçer. |
-| `korsan_reply` | Claude, Qwen veya Google AI Mode konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
-| `korsan_web` | Google AI Mode: güncel bilgi, kaynaklar, görseller |
+| `korsan_reply` | Claude, Qwen, Google AI Mode veya Brave Leo konuşmasını isteğe bağlı dosya ekleyerek sürdürür |
+| `korsan_web` | Güncel bilgi, kaynaklar, görseller. Varsayılan Google AI Mode; Brave Leo için `provider: 'brave'` ver |
 | `korsan_agent` | İşi Hark’ın tarayıcısına veya sanal makinesine verir. Tamamlandığını bildirmeden önce `task_status` alanını ve o isteğin kanıtını kontrol et. |
 | `korsan_image` | Görseli MCP `image` içeriği olarak verir (URL veya yerel) |
 | `korsan_status` | Köprü + her sağlayıcı durumu |
@@ -127,6 +128,8 @@ Güncel sürümleri, fiyatları, haberleri, takvimleri ve belgeleri KorsanMCP’
 ```
 
 Dönen `thread_id` ile `korsan_reply` üzerinden devam et. Dil, araştırma derinliği ve HTML ayarı konuşmada korunur. Yeni bir değer gönderdiğinde ayar o konuşma için güncellenir.
+
+Brave Leo'ya (Ask Brave) sormak için `korsan_web` çağrısında `provider: "brave"` ver. Brave cevapları kaynakları, önerilen takip sorularını (`followups`), token kullanımını (`usage`) ve çözümlenmiş zenginleştirme sonuçlarını (web/haber/görsel/bilgi kutusu kartları) içerir. `deep: true` Brave Leo derin araştırması ister. Brave Leo tur başına bir görsel veya bir belge kabul eder; görseller Brave web arayüzündeki gibi JPEG olarak yeniden boyutlandırılır (en fazla 1000px + 256px küçük resim) ve belge yükleme, oturum için Brave'in `tapDocumentUpload` deneysel işaretinin etkin olmasını gerektirir — kapalıysa çağrı, Brave'in genel HTTP 400 sayfası yerine açık bir `brave_document_disabled` hatasıyla başarısız olur.
 
 ### Görseli metin olarak inceleme
 

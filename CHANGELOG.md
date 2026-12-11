@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-11
+
+### Added
+
+- Add Brave Leo (Ask Brave) as a fifth provider behind `korsan_web` with `provider: "brave"`: sourced answers with follow-up questions, resolved enrichments (web/news/discussions/images/infobox), token usage, one image or document per turn (images resized like the Brave web UI), deep research with `deep: true`, and thread continuation through `korsan_reply`. Document uploads report a clear `brave_document_disabled` error while Brave's `tapDocumentUpload` flag is off for the session, and Brave 429 challenges map to `brave_challenge`/`brave_rate_limited` hints.
+
 ## [2.6.0] - 2026-12-10
 
 ### Added
@@ -147,6 +153,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.7.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.7.0
 [2.6.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.6.0
 [2.5.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.5.0
 [2.4.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.4.1

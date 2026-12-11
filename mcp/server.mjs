@@ -412,9 +412,10 @@ async function runReply(args) {
   if (!message) throw new ToolError("message is required");
   const thread = await getThread(threadId);
   if (!thread) throw new ToolError("Unknown thread_id " + threadId + ".", "protocol");
-  if (thread.provider === "googleai") {
+  if (thread.provider === "googleai" || thread.provider === "brave") {
     return runWeb({
       prompt: message,
+      provider: thread.provider,
       thread_id: threadId,
       attachments: args.attachments,
       cwd: args.cwd,
@@ -447,11 +448,19 @@ async function runReply(args) {
   });
 }
 
-// Google AI Mode: fresh web answers with citations, image description/source.
+// Web providers (Google AI Mode, Brave Leo): fresh web answers with
+// citations, image description/source. `provider` defaults to Google AI
+// Mode for new threads and to the thread's own provider for follow-ups.
+// The thread record stores provider-specific continuation state in
+// parentId: Google AI's mstk, Brave Leo's conversation symmetric key.
 async function runWeb(args) {
   const thread = args.thread_id ? await getThread(String(args.thread_id)) : null;
   if (args.thread_id && !thread) throw new ToolError("Unknown thread_id " + args.thread_id + ".", "protocol");
-  if (thread && thread.provider !== "googleai") {
+  if (args.provider !== undefined && args.provider !== "googleai" && args.provider !== "brave") {
+    throw new ToolError("provider must be googleai or brave.", "protocol");
+  }
+  const provider = thread?.provider || args.provider || "googleai";
+  if (args.provider && thread && args.provider !== thread.provider) {
     throw new ToolError("Thread " + thread.id + " belongs to " + thread.provider + "; korsan_reply continues it there.", "protocol");
   }
   const prompt = String(args.prompt || args.question || "").trim();
@@ -470,24 +479,35 @@ async function runWeb(args) {
     : args.deep === true || args.research === true;
   const hl = String(args.hl ?? "").trim() || thread?.webSettings?.hl || null;
   const includeHtml = (args.include_html ?? thread?.webSettings?.includeHtml) !== false;
-  const payload = {
-    prompt: webTask(prompt, { deep }),
-    threadId: thread ? thread.chatId : null,
-    conversationId: thread ? thread.chatId : null,
-    mstk: thread ? thread.parentId : null,
-    hl,
-    attachments: shapeAttachments(pack.included, "googleai"),
-    research: deep,
-    deepSearch: deep,
-    includeHtml,
-    timeoutMs: requestedTimeout,
-  };
+  const payload = provider === "brave"
+    ? {
+      prompt: webTask(prompt, { deep }),
+      threadId: thread ? thread.chatId : null,
+      conversationId: thread ? thread.chatId : null,
+      symmetricKey: thread ? thread.parentId : null,
+      attachments: shapeAttachments(pack.included, "brave"),
+      research: deep,
+      deepSearch: deep,
+      timeoutMs: requestedTimeout,
+    }
+    : {
+      prompt: webTask(prompt, { deep }),
+      threadId: thread ? thread.chatId : null,
+      conversationId: thread ? thread.chatId : null,
+      mstk: thread ? thread.parentId : null,
+      hl,
+      attachments: shapeAttachments(pack.included, "googleai"),
+      research: deep,
+      deepSearch: deep,
+      includeHtml,
+      timeoutMs: requestedTimeout,
+    };
   let result;
   if (!(await ensureBridge())) {
     throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
   }
   try {
-    result = await bridge.rpc("googleai", "ask", payload, requestedTimeout ? requestedTimeout + 30000 : 0);
+    result = await bridge.rpc(provider, "ask", payload, requestedTimeout ? requestedTimeout + 30000 : 0);
   } catch (err) {
     const wrapped = new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
     if (err && err.detail) wrapped.detail = err.detail;
@@ -502,12 +522,16 @@ async function runWeb(args) {
   const answerHtml = includeHtml ? result.answerHtml || result.raw || null : null;
   const record = {
     id: threadId,
-    provider: "googleai",
+    provider,
     chatId,
-    parentId: result.mstk || (thread && chatId === thread.chatId ? thread.parentId : null),
-    model: MODELS.googleai,
+    parentId: provider === "brave"
+      ? result.symmetricKey || (thread && chatId === thread.chatId ? thread.parentId : null)
+      : result.mstk || (thread && chatId === thread.chatId ? thread.parentId : null),
+    model: MODELS[provider],
     mode: "web",
-    webSettings: { deep, hl: result.hl || hl, includeHtml },
+    webSettings: provider === "brave"
+      ? { deep, hl: null, includeHtml: false }
+      : { deep, hl: result.hl || hl, includeHtml },
     turns: (thread ? thread.turns : 0) + 1,
     lastContract: "none",
     createdAt: thread ? thread.createdAt : Date.now(),
@@ -522,8 +546,8 @@ async function runWeb(args) {
     }).join("\n")
     : "";
   const meta = {
-    provider: "googleai",
-    model: MODELS.googleai,
+    provider,
+    model: MODELS[provider],
     threadId,
     mode: "web",
     contract: "none",
@@ -538,7 +562,7 @@ async function runWeb(args) {
     content: [{ type: "text", text: text + sourcesBlock + "\n\n" + footer(meta) }],
     structuredContent: {
       answer,
-      provider: "googleai",
+      provider,
       answer_source: result.answerSource || null,
       citations,
       sources: citations,
@@ -546,7 +570,12 @@ async function runWeb(args) {
       generated_images: result.generatedImages || [],
       answer_html: answerHtml,
       thread_id: threadId,
-      google_thread_id: chatId,
+      google_thread_id: provider === "googleai" ? chatId : null,
+      brave_conversation_id: provider === "brave" ? chatId : null,
+      followups: result.followups || [],
+      thinking_summary: result.thinkingSummary || null,
+      usage: result.usage || null,
+      enrichments: result.enrichments || [],
       retrieved_at: retrievedAt,
       elapsed_ms: result.elapsedMs || 0,
       url: result.url || null,
@@ -798,7 +827,7 @@ async function runUnblock(args) {
 }
 
 async function runStop(args) {
-  const requested = pick(args.provider, ["all", "claude", "qwen", "hark", "googleai"], "all");
+  const requested = pick(args.provider, ["all", "claude", "qwen", "hark", "googleai", "brave"], "all");
   const targets = requested === "all" ? Object.keys(PROVIDER_INFO) : [requested];
   if (!(await ensureBridge())) throw new ToolError("The bridge is not running.", "no_extension");
   const out = {};
@@ -865,7 +894,7 @@ const TOOLS = [
   {
     name: "korsan_reply",
     title: "Continue the prompter thread",
-    description: "Send a follow-up to the same thread: report a failure, ask for a correction, or request the next step. The provider is taken from the thread, so a Claude thread stays on Claude and a Google AI thread stays on Google AI. Claude threads still fall back to Qwen when Claude is unavailable.",
+    description: "Send a follow-up to the same thread: report a failure, ask for a correction, or request the next step. The provider is taken from the thread, so a Claude thread stays on Claude, a Google AI thread stays on Google AI, and a Brave Leo thread stays on Brave Leo. Claude threads still fall back to Qwen when Claude is unavailable.",
     inputSchema: {
       type: "object",
       properties: {
@@ -882,7 +911,7 @@ const TOOLS = [
         run_js: { type: "boolean", default: false, description: "Enable Claude's sandbox tools for this turn." },
         fallback: { type: "boolean", default: true, description: "Allow the automatic Qwen fallback when Claude is unavailable." },
         web_search: { type: "boolean", default: true, description: "Allow a web search for this follow-up." },
-        deep: { type: "boolean", description: "Google AI Mode only. Set the research depth for this thread." },
+        deep: { type: "boolean", description: "Web providers only. Set the research depth for this thread (Brave Leo deep research when provider is brave)." },
         hl: { type: "string", description: "Google AI Mode only. Set the thread language, such as tr or en." },
         include_html: { type: "boolean", description: "Google AI Mode only. Set false for a compact answer with sources and images." },
         timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs },
@@ -892,23 +921,25 @@ const TOOLS = [
   },
   {
     name: "korsan_web",
-    title: "Search current web sources or read an image (Google AI Mode)",
+    title: "Search current web sources or read an image (Google AI Mode or Brave Leo)",
     description: [
-      "Get a text answer, source URLs, and image links through the signed-in Google AI Mode session. The result includes `retrieved_at` in UTC.",
+      "Get a text answer, source URLs, and image links through a signed-in web AI session. The result includes `retrieved_at` in UTC.",
       ...WEB_TOOL_ROUTING,
+      "Set `provider: 'brave'` to use Brave Leo (Ask Brave) instead of Google AI Mode; Brave answers also carry follow-up questions and enrichment results, and `deep: true` requests Brave deep research. Brave Leo accepts at most one image or document per turn (images are resized like the Brave web UI), and document uploads need Brave's tapDocumentUpload flag enabled for the session. Google AI Mode accepts up to 5 attachments.",
       "Use `deep: true` for thorough research. Continue with `korsan_reply` and the returned `thread_id`.",
     ].join(" "),
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", minLength: 3, description: "The web question or what Google AI should read, describe, or identify in the attached images." },
-        images: { type: "array", items: { type: "string" }, description: "Local image paths for Google AI Mode to analyze and explain in text. Set cwd for relative paths." },
-        attachments: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach (images are the supported case). Max 5, 20 MB each." },
+        prompt: { type: "string", minLength: 3, description: "The web question or what the provider should read, describe, or identify in the attached images." },
+        provider: { type: "string", enum: ["googleai", "brave"], default: "googleai", description: "googleai = Google AI Mode (default). brave = Brave Leo (Ask Brave), with followups/enrichments in the result and deep-research support." },
+        images: { type: "array", items: { type: "string" }, description: "Local image paths for the provider to analyze and explain in text. Set cwd for relative paths. Brave Leo: one image per turn." },
+        attachments: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach. Max 5 for Google AI Mode; Brave Leo takes one image (max 10 MB) or one document per turn." },
         cwd: { type: "string", description: "Base directory for relative paths." },
-        deep: { type: "boolean", description: "Request more detailed research in the prompt. Follow-ups inherit the thread setting." },
-        hl: { type: "string", description: "UI language such as tr or en. Follow-ups inherit the thread language." },
-        include_html: { type: "boolean", description: "Include raw provider HTML. Set false for a compact result. Follow-ups inherit the thread setting." },
-        thread_id: { type: "string", description: "Continue a Google AI thread returned by a previous korsan_web call." },
+        deep: { type: "boolean", description: "Request more detailed research (Google AI Mode research prompt, or Brave Leo deep research). Follow-ups inherit the thread setting." },
+        hl: { type: "string", description: "Google AI Mode only. UI language such as tr or en. Follow-ups inherit the thread language." },
+        include_html: { type: "boolean", description: "Google AI Mode only. Include raw provider HTML. Set false for a compact result. Follow-ups inherit the thread setting." },
+        thread_id: { type: "string", description: "Continue a web thread returned by a previous korsan_web call. The thread's provider is kept." },
         timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs, description: "Optional cap; by default it waits for the answer." },
       },
       required: ["prompt"],
@@ -986,7 +1017,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        provider: { type: "string", enum: ["all", "claude", "qwen", "hark", "googleai"], default: "all" },
+        provider: { type: "string", enum: ["all", "claude", "qwen", "hark", "googleai", "brave"], default: "all" },
       },
     },
   },

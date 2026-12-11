@@ -1,10 +1,10 @@
-export const VERSION = "2.6.0";
+export const VERSION = "2.7.0";
 export const PROTOCOL_VERSION = "2025-06-18";
 export const HOST = "127.0.0.1";
 export const PORT = Number(process.env.KORSAN_MCP_PORT) || 8790;
 
-// One extension hosts four engines. The MCP server routes every call by provider.
-export const PROVIDERS = ["claude", "qwen", "hark", "googleai"];
+// One extension hosts five engines. The MCP server routes every call by provider.
+export const PROVIDERS = ["claude", "qwen", "hark", "googleai", "brave"];
 // korsan_prompt accepts "auto": Claude first, Qwen when Claude is unavailable.
 export const PROMPT_PROVIDERS = ["auto", "claude", "qwen"];
 
@@ -40,4 +40,5 @@ export const MODELS = {
   qwen: "qwen4-max",
   hark: "hark-agent",
   googleai: "google-ai-mode",
+  brave: process.env.KORSAN_BRAVE_MODEL || "brave-leo",
 };

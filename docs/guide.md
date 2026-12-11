@@ -8,11 +8,12 @@
 - **Qwen4-Max** — automatic fallback when Claude is unavailable.
 - **Hark** — agentic AI with its own VM/browser for real browser work.
 - **Google AI Mode** — current, sourced answers plus image work.
+- **Brave Leo (Ask Brave)** — sourced answers with follow-ups, one image per turn, and deep research.
 
 ## Requirements
 
 - Node 20+ (`node -v`)
-- A compatible Chromium-based or Firefox-based desktop browser signed in to claude.ai, qwen.com, hark.com/chat, or google.com
+- A compatible Chromium-based or Firefox-based desktop browser signed in to claude.ai, qwen.com, hark.com/chat, or google.com; Brave Leo needs a Brave Search session at search.brave.com/ask (no separate login)
 
 ## Install
 
@@ -100,7 +101,7 @@ Setup also checks the engine of unlisted running browsers. For an explicit overr
 
 The `chrome` and `firefox` ZIPs in Releases contain the builds for their respective browser families. Keep the MCP server on the same computer. [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases)
 
-Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected providers (`2/4`); clicking never opens a page.
+Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected providers (`2/5`); clicking never opens a page.
 
 ## Verify
 
@@ -108,7 +109,7 @@ Start KorsanMCP from your client and run `korsan-mcp setup doctor` to check the 
 
 A running KorsanMCP bridge can be shared by multiple MCP clients. If the client reported a port conflict, update KorsanMCP and restart the client so it can check the local bridge again.
 
-1. `korsan_status` → `bridge.extension_connected: true`, 4 providers.
+1. `korsan_status` → `bridge.extension_connected: true`, 5 providers.
 2. `korsan_prompt { "task": "say hi in one sentence", "contract": "none" }` → `provider: claude`.
 3. `korsan_web { "prompt": "today's date" }` → sourced answer.
 
@@ -118,8 +119,8 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 |---|---|
 | `korsan_consult` | Get a second opinion with a question and optional context. Set `need` to `web` for current sources. |
 | `korsan_prompt` | Get a plan, review, or code with file context through Claude with Qwen fallback. |
-| `korsan_reply` | Continue a Claude, Qwen, or Google AI Mode thread with optional attachments |
-| `korsan_web` | Google AI Mode: current info, sources, images |
+| `korsan_reply` | Continue a Claude, Qwen, Google AI Mode, or Brave Leo thread with optional attachments |
+| `korsan_web` | Current info, sources, images. Google AI Mode by default; set `provider: 'brave'` for Brave Leo |
 | `korsan_agent` | Delegate a task to Hark’s browser or VM. Check `task_status` and evidence from the current request before reporting completion. |
 | `korsan_image` | Return image(s) as MCP image content (URL or local) |
 | `korsan_status` | Bridge + per-provider status |
@@ -136,6 +137,8 @@ Use `korsan_web` to verify current versions, prices, news, schedules, and update
 ```
 
 Continue with `korsan_reply` and the returned `thread_id`. Google AI Mode follow-ups keep the language, research depth, and HTML settings. Pass an option explicitly to update it for that thread.
+
+Set `provider: "brave"` on `korsan_web` to ask Brave Leo (Ask Brave) instead. Brave answers include citations, suggested `followups`, token `usage`, and resolved enrichment results (web/news/images/infobox cards). `deep: true` requests Brave Leo deep research. Brave Leo accepts one image or one document per turn; images are resized to JPEG like the Brave web UI (max 1000px plus a 256px thumbnail), and document uploads require Brave's `tapDocumentUpload` experimental flag to be enabled for the session — when it is off, the call fails with a clear `brave_document_disabled` error instead of Brave's generic HTTP 400 page.
 
 ### Read images with a text-only model
 
@@ -192,7 +195,7 @@ The extension port must match the server; it can be changed via `chrome.storage.
 - `files`: 4 MB / 60k chars per file, 180k total.
 - `attachments`: 5 files, 20 MB each, 50 MB total.
 - `korsan_image`: 5 images, 20 MB each, 50 MB total. Local: png, jpg/jpeg, gif, webp, bmp, tif/tiff, heic/heif, svg. Remote: `image/*`.
-- `korsan_web` images/attachments: same file limits and formats.
+- `korsan_web` images/attachments: same file limits and formats. Brave Leo (`provider: 'brave'`): one attachment per turn — an image up to 10 MB (resized to JPEG, max 1000px, plus a 256px thumbnail) or one document when Brave's `tapDocumentUpload` flag is enabled for the session.
 - Secret files (`.env*`, `*.pem`, `id_rsa*`, `credentials*`, `secrets.*`, keystores) are never sent; common API keys are masked.
 
 ## Uninstall
