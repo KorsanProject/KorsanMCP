@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-11
+
+### Added
+
+- Duplicate-instance prevention: the bridge leader now identifies the connected extension by runtime id and rejects a second Korsan MCP Bridge loaded from a different folder (same-id reloads still reconnect normally); the rejected instance shows a badge and stops reconnecting instead of stealing the connection. The Windows installer automation likewise refuses to load a second copy next to an existing instance and explains the cleanup. `korsan_status` reports duplicate-extension rejections.
+- PC HTTP transport also serves the read-only `korsan_status` and `korsan_search` tools (ask/prompt agent tools remain stdio-only).
+- Turkish error hints for the Brave/no-extension codes when `KORSAN_LANG=tr` is set.
+
+### Fixed
+
+- Compressed PDF text extraction in the Brave document fallback (latin1 vs windows-1252 byte corruption).
+
 ## [2.10.0] - 2026-12-11
 
 ### Added
@@ -191,6 +203,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.11.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.0
 [2.10.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.10.0
 [2.9.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.9.0
 [2.8.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.8.0

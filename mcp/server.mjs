@@ -26,9 +26,9 @@ import {
 } from "../shared/protocol.mjs";
 import {
   FALLBACK_CODES,
-  HINTS,
   NO_FALLBACK_CODES,
   PROVIDER_INFO,
+  hintFor,
 } from "./lib/providers.mjs";
 
 const LOG_LEVELS = { debug: 0, info: 1, notice: 1, warning: 2, error: 3, critical: 3, alert: 3, emergency: 3 };
@@ -1414,18 +1414,18 @@ function errorResult(err) {
   if (/unknown bridge op/i.test(message) || /unknown provider/i.test(message)) {
     return {
       isError: true,
-      content: [{ type: "text", text: "korsan-mcp error: " + message + "\n\n" + HINTS.extension_outdated }],
+      content: [{ type: "text", text: "korsan-mcp error: " + message + "\n\n" + hintFor("extension_outdated") }],
       structuredContent: {
         error: message,
         code: "extension_outdated",
-        hint: HINTS.extension_outdated,
+        hint: hintFor("extension_outdated"),
         captcha_url: null,
         detail: null,
       },
     };
   }
   const code = (err && err.code) || "upstream";
-  const hint = (err && err.hint) || HINTS[code] || null;
+  const hint = (err && err.hint) || hintFor(code) || null;
   const captchaUrl = (err && err.captchaUrl) || null;
   const text = "korsan-mcp error: " + message
     + (captchaUrl ? "\n\nCaptcha page: " + captchaUrl : "")
@@ -1457,8 +1457,10 @@ function replyError(id, code, message) {
 
 const STDIO = { tools: TOOLS, handlers: HANDLERS, instructions: CLIENT_INSTRUCTIONS };
 const PC_HTTP = {
-  tools: pcFiles.tools,
-  handlers: pcFiles.handlers,
+  // File tools plus the two read-only web tools (status/search). Ask/prompt
+  // tools stay stdio-only: the HTTP listener is a deliberately small surface.
+  tools: [...pcFiles.tools, TOOLS.find((tool) => tool.name === "korsan_status"), TOOLS.find((tool) => tool.name === "korsan_search")].filter(Boolean),
+  handlers: { ...pcFiles.handlers, korsan_status: HANDLERS.korsan_status, korsan_search: HANDLERS.korsan_search },
   instructions: PC_FILE_ROUTING,
   protocols: HTTP_PROTOCOLS,
 };

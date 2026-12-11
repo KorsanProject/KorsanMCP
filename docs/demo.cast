@@ -1,0 +1,7 @@
+{"version":2,"width":100,"height":30,"timestamp":1796996460,"env":{"TERM":"xterm-256color","SHELL":"/bin/sh"},"title":"KorsanMCP demo (terminal only, paths sanitized)"}
+[0.195,"o","Bridge running: true | Extension connected: true | Server 2.11.0 | Extension 2.10.0\n"]
+[0.195,"o","Next: Reload Korsan MCP Bridge in the connected browser (chrome://extensions -> Reload), or run: korsan-mcp setup extension --install\nNext: Restart your MCP client session so it launches the installed server version, then run korsan_status\n"]
+[2.467,"o","Connected providers: googleai, brave, claude, hark, qwen\n"]
+[6.059,"o","Brave answer: The capital of France is **Paris** (https://en.wikipedia.org/wiki/Paris).\n"]
+[6.853,"o","Top Brave result: Brave Leo AI | Brave — https://search.brave.com/go/v1/Ab9An7WDZItGaxv9MAFFoPBe7CSigZduD4eottkvgH2klQ0UYMY_xItKKvs5bSqO2ynhXvLbwAD2k5nndRobKXGu3DipQw1NfsnLChhuRKaqJSAAKF3YuvWM-WaUaUr4JI5akNVnNmUGPsMmiGWQ5-GcYPKNrK48B_Q9JJlKn46eFJ5jnUIMhA8\n"]
+[6.853,"o","Demo OK.\n"]

@@ -290,6 +290,34 @@ function Find-ExtensionCard($Root) {
     }
 }
 
+function Find-AnyExtensionCard($Root) {
+    $cache.Push()
+    try { $elements = $Root.FindAll($tree, [Windows.Automation.Condition]::TrueCondition) }
+    finally { $cache.Pop() }
+    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    foreach ($element in $elements) {
+        if ($element.Cached.AutomationId -ne "extension-id") { continue }
+        $match = [regex]::Match([string]$element.Cached.Name, "[a-p]{32}")
+        if (!$match.Success) { continue }
+        $cardId = $match.Value
+        $current = $element
+        $idLabelSeen = $false
+        for ($depth = 0; $current -and $depth -lt 8; $depth++) {
+            $automationId = $current.Current.AutomationId
+            if ($automationId -eq $cardId -or ($idLabelSeen -and $automationId -eq "card")) {
+                if (Find-Control $current @() @($ExtensionName) -IncludeOffscreen) {
+                    return @{ Card = $current; Id = $cardId }
+                }
+                break
+            }
+            if ($automationId -eq "extension-id") { $idLabelSeen = $true }
+            $current = $walker.GetParent($current)
+            if (!$current) { break }
+        }
+    }
+    return $null
+}
+
 function Test-ExtensionVersion($Card) {
     $version = Find-Control $Card @("version") @($ExtensionVersion) -IncludeOffscreen
     return $version -and ($version.Cached.Name -eq $ExtensionVersion -or
@@ -378,6 +406,13 @@ try {
                 $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) { Finish "needs-input" "enable" }
             Finish $status ""
         }
+    }
+    if ($Family -eq "chromium" -and $ExistingId -match '^[a-p]{32}$') {
+        # Never load a second copy next to an existing instance from another
+        # folder: the two instances would steal the bridge connection from
+        # each other. Reload/remove guidance is printed by the caller.
+        $existing = Find-AnyExtensionCard $root
+        if ($existing -and $existing.Id -ne $ExistingId) { Finish "needs-input" "duplicate-instance" }
     }
     $invoke = $null
     if (!$load -or !(Test-BrowserForeground) -or

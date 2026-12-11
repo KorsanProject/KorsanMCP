@@ -61,6 +61,10 @@ export class Bridge {
     this.server = null;
     this.extension = null;
     this.extensionInfo = null;
+    this.extensionId = null;
+    this.pendingExtension = null;
+    this.rejectedDuplicates = 0;
+    this.lastRejectedId = null;
     this.pending = new Map();
     this.sequence = 0;
     this.startedAt = Date.now();
@@ -96,6 +100,11 @@ export class Bridge {
       try { this.extension.close(); } catch {}
       this.extension = null;
       this.extensionInfo = null;
+      this.extensionId = null;
+    }
+    if (this.pendingExtension) {
+      try { this.pendingExtension.close(); } catch {}
+      this.pendingExtension = null;
     }
     if (!this.server) return;
     await new Promise((resolve) => this.server.close(resolve));
@@ -112,6 +121,8 @@ export class Bridge {
       role: this.role,
       port: this.port,
       extension_connected: Boolean(this.extension),
+      extension_id: this.extensionId,
+      duplicate_extension_rejections: this.rejectedDuplicates,
       pending: this.pending.size,
       uptime_ms: Date.now() - this.startedAt,
     };
@@ -218,6 +229,8 @@ export class Bridge {
         role: this.role,
         serverVersion: VERSION,
         extension: Boolean(this.extension),
+        extensionId: this.extensionId,
+        duplicateExtensionRejections: this.rejectedDuplicates,
         extensionVersion: this.extensionInfo?.version ?? null,
         extensionFamily: this.extensionInfo?.family ?? null,
         uptimeMs: Date.now() - this.startedAt,
@@ -264,12 +277,17 @@ export class Bridge {
     }
     const ws = acceptWebSocket(req, socket);
     if (!ws) return;
-    if (this.extension) {
-      try { this.extension.close(); } catch {}
+    // The first connection becomes active immediately; a second one stays
+    // pending until its hello identifies it. A hello from a different
+    // runtime id than the active instance is rejected there, so a duplicate
+    // copy loaded from another folder cannot steal the connection (its
+    // reconnect loop would otherwise flap the active instance).
+    if (!this.extension) {
+      this.extension = ws;
+      this.pendingExtension = null;
+    } else {
+      this.pendingExtension = ws;
     }
-    this.extension = ws;
-    this.extensionInfo = null;
-    this.log("extension connected");
     ws.onmessage = (raw) => this._handleExtensionMessage(ws, raw);
     ws.onclose = () => {
       for (const [id, entry] of this.pending) {
@@ -278,9 +296,11 @@ export class Bridge {
         clearTimeout(entry.timer);
         entry.reject(fail("The extension disconnected before replying.", "extension"));
       }
+      if (this.pendingExtension === ws) this.pendingExtension = null;
       if (this.extension === ws) {
         this.extension = null;
         this.extensionInfo = null;
+        this.extensionId = null;
         this.log("extension disconnected");
       }
     };
@@ -289,11 +309,31 @@ export class Bridge {
   _handleExtensionMessage(ws, raw) {
     let message = null;
     try { message = JSON.parse(String(raw)); } catch { return; }
-    if (message?.t === "hello" && ws === this.extension) {
+    if (message?.t === "hello") {
+      const helloId = typeof message.id === "string" && message.id ? message.id : null;
+      const isActive = this.extension === ws;
+      if (!isActive && this.extensionId && helloId && helloId !== this.extensionId) {
+        this.rejectedDuplicates += 1;
+        this.lastRejectedId = helloId;
+        this.log("rejected duplicate extension instance " + helloId + " (active instance is " + this.extensionId + ")");
+        try { ws.send(JSON.stringify({ t: "rejected", reason: "duplicate-instance", activeId: this.extensionId })); } catch { /* socket may be gone */ }
+        try { ws.close(); } catch { /* already closed */ }
+        return;
+      }
+      const firstHello = !this.extensionInfo;
+      if (!isActive) {
+        if (this.extension) {
+          try { this.extension.close(); } catch { /* replaced by a same-id reconnect */ }
+        }
+        this.extension = ws;
+        this.pendingExtension = null;
+      }
+      this.extensionId = helloId || this.extensionId;
       this.extensionInfo = {
         version: typeof message.version === "string" ? message.version.slice(0, 64) : null,
         family: ["chromium", "firefox"].includes(message.family) ? message.family : null,
       };
+      if (firstHello || !isActive) this.log("extension connected");
       return;
     }
     if (message?.t === "progress") {

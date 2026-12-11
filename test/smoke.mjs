@@ -738,6 +738,50 @@ check("Brave Leo inlines FlateDecode PDF text when document upload is disabled",
   assert.match(streamBodies[0].query, /Lena loves chess and hiking/);
 });
 
+check("bridge rejects a second extension instance with a different id", async () => {
+  const probeServer = http.createServer();
+  await new Promise((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
+  const dupPort = probeServer.address().port;
+  await new Promise((resolve) => probeServer.close(resolve));
+  const dupBridge = new Bridge({ port: dupPort, log: () => {} });
+  await dupBridge.start();
+  try {
+    const connect = (id) => new Promise((resolve, reject) => {
+      const ws = new WebSocket("ws://127.0.0.1:" + dupPort + "/extension");
+      const messages = [];
+      ws.addEventListener("message", (event) => {
+        try { messages.push(JSON.parse(String(event.data))); } catch { /* ignore */ }
+      });
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ t: "hello", name: "korsan-mcp-bridge", role: "extension", id, version: "2.11.0", family: "chromium", providers: ["claude"] }));
+        resolve({ ws, messages });
+      });
+      ws.addEventListener("error", reject);
+    });
+    const first = await connect("a".repeat(32));
+    await delay(100);
+    const rpcPromise = dupBridge.rpc("claude", "status", {}, 5000);
+    first.ws.addEventListener("message", (event) => {
+      let message;
+      try { message = JSON.parse(String(event.data)); } catch { return; }
+      if (message.t === "rpc") first.ws.send(JSON.stringify({ t: "rpc", id: message.id, ok: true, result: { alive: true } }));
+    });
+    const second = await connect("b".repeat(32));
+    await delay(200);
+    const rejected = second.messages.find((message) => message.t === "rejected");
+    assert.ok(rejected, "second instance should be rejected, got: " + JSON.stringify(second.messages));
+    const result = await rpcPromise;
+    assert.equal(result.alive, true);
+    const described = await dupBridge.describe();
+    assert.equal(described.duplicate_extension_rejections, 1);
+    assert.equal(described.extension_id, "a".repeat(32));
+    first.ws.close();
+    second.ws.close();
+  } finally {
+    await dupBridge.stop();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2. Boot the real MCP server and a fake extension, then drive every tool.
 // ---------------------------------------------------------------------------
@@ -1110,7 +1154,7 @@ check("tools/list exposes the merged tool surface", async () => {
   assert.match(web.inputSchema.properties.images.description, /explain in text/);
 });
 
-check("PC HTTP requires a token and exposes only scoped file tools", async () => {
+check("PC HTTP requires a token and exposes file tools plus read-only status/search", async () => {
   const target = "http://127.0.0.1:" + HTTP_PORT;
   const post = (endpoint, method, params, headers = {}, id = 1) => fetch(target + endpoint, {
     method: "POST",
@@ -1133,6 +1177,7 @@ check("PC HTTP requires a token and exposes only scoped file tools", async () =>
   const listResponse = await post("/mcp/" + HTTP_TOKEN, "tools/list");
   const names = (await listResponse.json()).result.tools.map(tool => tool.name).sort();
   assert.deepEqual(names, [
+    "korsan_search", "korsan_status",
     "pc_append_file", "pc_delete_file", "pc_list_files", "pc_mkdir", "pc_move_file",
     "pc_read_binary", "pc_read_file", "pc_read_image", "pc_search_files", "pc_write_file",
   ]);
@@ -1144,6 +1189,14 @@ check("PC HTTP requires a token and exposes only scoped file tools", async () =>
   assert.equal((await written.json()).result.structuredContent.path, "http.txt");
   const result = await rpc("tools/call", { name: "pc_read_file", arguments: { path: "http.txt" } });
   assert.equal(result.content[0].text, "hello");
+  const httpStatus = await post("/mcp", "tools/call", { name: "korsan_status", arguments: {} }, bearer);
+  const httpStatusBody = await httpStatus.json();
+  assert.ok(httpStatusBody.result.structuredContent.bridge, "korsan_status should work over PC HTTP");
+  const httpSearch = await post("/mcp", "tools/call", { name: "korsan_search", arguments: { query: "brave leo", type: "web", count: 3 } }, bearer);
+  const httpSearchBody = await httpSearch.json();
+  assert.equal(httpSearchBody.result.structuredContent.results[0].url, "https://example.com/r");
+  const httpWeb = await post("/mcp", "tools/call", { name: "korsan_web", arguments: { prompt: "nope" } }, bearer);
+  assert.equal((await httpWeb.json()).error.code, -32602);
 });
 
 let claudeThread = null;

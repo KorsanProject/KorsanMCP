@@ -80,3 +80,18 @@ export const HINTS = {
   extension: "The bridge could not talk to the extension. Run korsan-mcp setup extension --install in the same desktop session as your open browser.",
   extension_outdated: "The extension build is older than the MCP server. Run korsan-mcp setup extension --install to load the bundled extension again.",
 };
+
+// Turkish variants for the codes Turkish users hit most; selected with
+// KORSAN_LANG=tr. Everything else falls back to the English HINTS above.
+export const HINTS_TR = {
+  no_extension: "Aynı masaüstü oturumunda `korsan-mcp setup extension --install` çalıştırın. Tarayıcıyı açık ve oturumu açık tutun.",
+  brave_challenge: "Brave Leo tarayıcı kontrolü istedi (HTTP 429). Korsan MCP Bridge'in çalıştığı tarayıcıda https://search.brave.com/ask sitesini açın, kontrolü tamamlayın veya orada bir soru sorun, sonra tekrar deneyin. Ask sekmesi zaten açıksa korsan_unblock (provider: brave) önce onu yeniler.",
+  brave_rate_limited: "Brave Leo bu oturumu sınırlandırdı (HTTP 429). Biraz bekleyip tekrar deneyin; tekrarlanırsa köprü tarayıcısında https://search.brave.com/ask adresini açıp orada cevap verdiğini kontrol edin.",
+  brave_document_disabled: "Brave Leo belge yükleme, bu oturum için Brave'in tapDocumentUpload deneysel işaretinin arkasında. Bu profil için https://search.brave.com/ask adresinde belge yüklemeyi etkinleştirin veya içeriği metin/görsel olarak gönderin.",
+  brave_no_tab: "Önce köprü tarayıcısında https://search.brave.com/ask adresini açın, sonra korsan_unblock (provider: brave) ile tekrar deneyin.",
+};
+
+export function hintFor(code) {
+  if (process.env.KORSAN_LANG === "tr" && HINTS_TR[code]) return HINTS_TR[code];
+  return HINTS[code] || null;
+}

@@ -11,6 +11,7 @@ import { childEnv } from "../mcp/lib/child-env.mjs";
 import { pcDesktopTools } from "../mcp/lib/pc-desktop.mjs";
 import { pcFileTools, pcWorkspace } from "../mcp/lib/pc-files.mjs";
 import { pcCommandTools } from "../mcp/lib/pc-jobs.mjs";
+import { hintFor } from "../mcp/lib/providers.mjs";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/djcAAAAASUVORK5CYII=", "base64");
 
@@ -21,6 +22,22 @@ async function fixture(context) {
   await mkdir(root);
   return { directory, root, workspace: pcWorkspace({ configuredRoot: root }) };
 }
+
+test("error hints localize to Turkish with KORSAN_LANG=tr and fall back to English", () => {
+  const previous = process.env.KORSAN_LANG;
+  try {
+    delete process.env.KORSAN_LANG;
+    assert.match(hintFor("brave_challenge"), /browser check/);
+    process.env.KORSAN_LANG = "tr";
+    assert.match(hintFor("brave_challenge"), /tarayıcı kontrolü/);
+    assert.match(hintFor("brave_document_disabled"), /tapDocumentUpload/);
+    assert.match(hintFor("no_extension"), /setup extension --install/);
+    assert.match(hintFor("quota"), /usage or rate limit/);
+  } finally {
+    if (previous === undefined) delete process.env.KORSAN_LANG;
+    else process.env.KORSAN_LANG = previous;
+  }
+});
 
 test("PC file tools scope reads and writes, bound text, move and recover trashed files", async (context) => {
   const { directory, root, workspace } = await fixture(context);

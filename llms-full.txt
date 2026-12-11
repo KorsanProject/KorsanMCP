@@ -356,7 +356,7 @@ Set `KORSAN_PC_DESKTOP=1` in a local stdio client's environment. The desktop too
 
 Set `KORSAN_HTTP_PORT` and `KORSAN_HTTP_TOKEN` to enable a stateless JSON endpoint on `127.0.0.1`. Use a random token of 32 to 128 base64url characters. Generate one with `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`. Launch `node mcp/server.mjs --daemon` from a checkout for a standalone listener.
 
-Point a local MCP client at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`. A client that needs the token in the local URL can use `/mcp/<token>`. `GET /health` reports listener health. The HTTP tool list contains the shared-folder file tools. [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+Point a local MCP client at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`. A client that needs the token in the local URL can use `/mcp/<token>`. `GET /health` reports listener health. The HTTP tool list contains the shared-folder file tools plus the read-only `korsan_status` and `korsan_search`; ask/prompt agent tools stay stdio-only. [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 ## Configuration
 

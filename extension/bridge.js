@@ -31,6 +31,7 @@
   let retryCount = 0;
   let heartbeat = null;
   let lastError = null;
+  let duplicateRejected = false;
   let url = "ws://127.0.0.1:" + DEFAULT_PORT + "/extension";
 
   function send(ws, payload) {
@@ -66,7 +67,7 @@
   }
 
   function scheduleReconnect() {
-    if (retryTimer) return;
+    if (duplicateRejected || retryTimer) return;
     const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(retryCount, 5)));
     retryCount += 1;
     retryTimer = setTimeout(() => {
@@ -124,6 +125,7 @@
   }
 
   function connect() {
+    if (duplicateRejected) return Promise.resolve(status());
     if (connecting) return connecting;
     if (socket && socket.readyState === 1) return Promise.resolve(status());
     if (retryTimer) {
@@ -172,6 +174,9 @@
           t: "hello",
           name: NAME,
           role: "extension",
+          // Runtime id identifies this install path; the leader uses it to
+          // reject a second Korsan instance loaded from another folder.
+          id: korsanBrowser.runtime?.id || null,
           version: manifest.version,
           family: manifest.browser_specific_settings?.gecko ? "firefox" : "chromium",
           providers: Object.keys(ENGINES),
@@ -185,6 +190,19 @@
         let message = null;
         try { message = JSON.parse(String(event.data)); } catch { return; }
         if (!message || typeof message !== "object") return;
+        if (message.t === "rejected") {
+          // Another instance (different install path) already owns the
+          // bridge. Stop reconnecting so the two instances cannot steal
+          // the connection from each other; reloading or removing one
+          // instance clears this state with the service worker restart.
+          duplicateRejected = true;
+          lastError = "Duplicate Korsan MCP Bridge instance rejected by the server (active id " + String(message.activeId || "?") + "). Remove one of the duplicate extension cards in chrome://extensions.";
+          if (heartbeat) clearInterval(heartbeat);
+          heartbeat = null;
+          setBadge("error");
+          try { ws.close(); } catch { /* already closing */ }
+          return;
+        }
         if (message.t === "ping") {
           send(ws, { t: "pong" });
           return;

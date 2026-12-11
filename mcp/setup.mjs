@@ -359,7 +359,9 @@ function printBrowserAction(browser, plan, action, pending = false) {
   const choose = "select " + plan.select;
   const developer = plan.temporary ? "" : "enable Developer mode, then ";
   const open = action === "page" ? "open " + plan.page + ", then " : "";
-  if (action === "reload") {
+  if (action === "duplicate-instance") {
+    console.log(location + ", another " + plan.name + " instance (different ID) is already loaded. Remove the older-path card on " + plan.page + " (keep the card whose ID is " + plan.extension_id + "), then re-run setup extension --install. Loading a second copy would make the two instances steal the bridge connection from each other.");
+  } else if (action === "reload") {
     console.log(location + ", enable Developer mode if needed and click Reload on the " + plan.name + " card (ID " + plan.extension_id + ").");
   } else if (action === "enable") {
     console.log(location + ", turn on " + plan.name + " on " + plan.page + ".");
