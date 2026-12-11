@@ -28,7 +28,7 @@ korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/K
 Use the JSON result. Stop when ready is true. Ask for the client only if select_client appears. Report any required restart.
 ```
 
-Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step.
+Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step, and `korsan-mcp setup update` updates the whole install in place (checksum-verified, previous version kept as a backup).
 
 No MCP client handy? Every tool also runs from the shell: `korsan-mcp call korsan_web '{"prompt":"…","provider":"brave"}'`. Verify any install with `korsan-mcp setup doctor --json` — its `next_actions` field lists the exact recovery commands. Per-client setup commands: `korsan-mcp setup cursor --write`, `korsan-mcp setup codex --write`, `korsan-mcp setup opencode --write` (full list: `korsan-mcp setup --list`).
 

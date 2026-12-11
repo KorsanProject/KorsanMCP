@@ -108,6 +108,10 @@ Firefox tabanlı tarayıcıyı yeniden başlattığında geçici eklentiyi tekra
 2. `korsan_prompt { "task": "tek cümleyle merhaba de", "contract": "none" }` → `provider: claude`.
 3. `korsan_web { "prompt": "bugünün tarihi ne" }` → kaynaklı cevap.
 
+### Güncelleme
+
+`korsan-mcp setup update --check` güncel sürümü gösterir, `korsan-mcp setup update` yerinde günceller: git checkout ise `git pull --ff-only`, installer app kopyası ise SHA-256 ile doğrulanmış release tarball'ını yedekli (`app.old`) değiştirir, npm kurulumunda doğru `npm update` komutunu basar. Thread'ler ve istemci yapılandırması korunur; sonrasında MCP istemci oturumunu yenilemeniz gerekir.
+
 ## Araçlar
 
 | Araç | Ne yapar |

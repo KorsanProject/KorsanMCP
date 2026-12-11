@@ -14,6 +14,8 @@ KorsanMCP is a local MCP server and browser extension that connects your AI clie
 - **Qwen** can answer directly or take over when Claude is unavailable.
 - **Hark** handles tasks that need its own browser or virtual machine. With PC Bridge, your MCP client can also work with files and the desktop on your PC.
 
+![KorsanMCP demo — terminal recording, no desktop captured](docs/demo.gif)
+
 ## Install
 
 Paste this into an AI coding agent that can run commands on your computer.
@@ -30,7 +32,7 @@ korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/K
 Use the JSON result. Stop when ready is true. Ask for the client only if select_client appears. Report any required restart.
 ```
 
-Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step.
+Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step, and `korsan-mcp setup update` updates the whole install in place (checksum-verified, previous version kept as a backup).
 
 No MCP client handy? Every tool also runs from the shell: `korsan-mcp call korsan_web '{"prompt":"…","provider":"brave"}'`. Verify any install with `korsan-mcp setup doctor --json` — its `next_actions` field lists the exact recovery commands. Per-client setup commands: `korsan-mcp setup cursor --write`, `korsan-mcp setup codex --write`, `korsan-mcp setup opencode --write` (full list: `korsan-mcp setup --list`).
 
@@ -127,6 +129,15 @@ Click **Reload** if the extension is already loaded from that path. If you need 
 Quick setup checks the bridge after loading the extension. If the client needs to load its new configuration, start a fresh client session and run `korsan_status`. A working setup has `extension_connected: true`. `korsan-mcp setup doctor --json` reports the installed, running bridge, and connected extension versions.
 
 Report any remaining restart, browser action, or provider sign-in in one short message. A health check is enough for installation verification.
+
+## Update an existing install
+
+```sh
+korsan-mcp setup update --check   # what would change (no changes made)
+korsan-mcp setup update           # update in place, then restart your MCP client session
+```
+
+`setup update` detects the install type: git checkouts fast-forward with `git pull --ff-only` (refuses a dirty tree); installer app copies download the checksum-verified release tarball and swap it in with the previous version kept as `~/.korsan-mcp/app.old` (threads and client configuration are untouched); npm installs print the exact `npm update -g korsan-mcp` command. The extension is reloaded in place afterwards — keep exactly one enabled Korsan MCP Bridge per browser profile; newer servers reject a duplicate instance loaded from another folder, and the installer refuses to load one next to an existing card.
 
 
 ===== docs/guide.md =====
@@ -258,6 +269,24 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 1. `korsan_status` → `bridge.extension_connected: true`, 5 providers.
 2. `korsan_prompt { "task": "say hi in one sentence", "contract": "none" }` → `provider: claude`.
 3. `korsan_web { "prompt": "today's date" }` → sourced answer.
+
+### Updating
+
+```sh
+korsan-mcp setup update --check   # report only: current vs latest release
+korsan-mcp setup update           # update in place
+```
+
+The command detects how you installed KorsanMCP and updates that way:
+
+| Install type | How it updates |
+|---|---|
+| Git checkout | `git pull --ff-only` (refuses a dirty tree), then reloads the extension from the checkout |
+| Installer app copy (`~/.korsan-mcp/app`, the default installer) | Downloads the release source tarball, **verifies its SHA-256** against the release `SHA256SUMS.txt`, swaps it in with the previous version kept as `app.old`; your threads and config are untouched, then reloads the extension in place |
+| npm global package | Prints the exact `npm update -g korsan-mcp` command (run it yourself, then restart the client) |
+| Anything else (zip/manual copy) | Explains and points at the installer; nothing is overwritten blindly |
+
+`setup doctor --check-updates` reports whether a newer release exists. Related: only one Korsan MCP Bridge extension should be enabled per bridge port — the server rejects a second instance loaded from a different folder, and the installer refuses to create one.
 
 ## Tools
 
@@ -559,6 +588,7 @@ Capture first, then let Brave or Google AI Mode read it: `pc_screenshot` → tak
 | `extension_connected: false` | `korsan-mcp setup doctor --json`, then run its `next_actions`; usually `korsan-mcp setup extension --install` with the browser open |
 | Port already in use | Another KorsanMCP server instance owns it — restart your MCP client; to move ports set `KORSAN_MCP_PORT` on both server and extension storage (`korsanBridgePort`) |
 | `extension_outdated` / version mismatch | `korsan-mcp setup doctor --json`; reload the extension, restart the client session |
+| Two "Korsan MCP Bridge" cards in chrome://extensions | Remove the card whose ID differs from the one your setup loaded (keep exactly one per bridge port); newer servers reject the duplicate automatically, and `setup extension --install` refuses to load a second copy |
 | Brave `brave_challenge` (429) | Open search.brave.com/ask in the bridge browser and pass the check; or `korsan_unblock {"provider":"brave"}` with an Ask tab open; retry once (3 failures trip a 60s cooldown) |
 | Brave `brave_document_disabled` | Text/PDF documents inline automatically; binary docs need text extraction first |
 | Brave image not seen by the model | Send one image (or several — they become a contact sheet); check `korsan_status` probe |

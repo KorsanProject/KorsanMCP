@@ -27,6 +27,16 @@ jobs:
           $repo = $env:GITHUB_REPOSITORY
           $directory = Join-Path $env:RUNNER_TEMP 'korsan-extension-release'
           $archives = @(& ./scripts/package-extensions.ps1 -Tag $tag -OutputDir $directory)
+          $srcTar = Join-Path $directory "korsan-mcp-$tag.tar.gz"
+          git archive --format=tar.gz --prefix="korsan-mcp-$tag/" -o $srcTar HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git archive failed with exit code $LASTEXITCODE" }
+          $sumLines = @(@($archives) + @($srcTar) | ForEach-Object {
+            $hash = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower()
+            "$hash  $(Split-Path $_ -Leaf)"
+          })
+          $sumFile = Join-Path $directory "SHA256SUMS.txt"
+          Set-Content -Path $sumFile -Value $sumLines -Encoding ascii
+          $archives = @($archives) + @($srcTar, $sumFile)
           $names = @($archives | ForEach-Object { Split-Path $_ -Leaf })
 
           $existing = gh release view $tag --repo $repo --json assets 2>$null

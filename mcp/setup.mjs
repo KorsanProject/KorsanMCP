@@ -10,6 +10,7 @@ import { CLIENT_INSTRUCTIONS } from "../shared/prompt.mjs";
 import { HOST, PORT, VERSION } from "../shared/protocol.mjs";
 import { activeClients } from "./lib/active-client.mjs";
 import { readBridgeHealth } from "./lib/bridge.mjs";
+import { checkForUpdate, compareVersions, detectInstallMode, fetchLatestRelease, fetchReleaseByTag, korsanHome, performAppUpdate, performGitUpdate } from "./lib/update.mjs";
 import { childEnv } from "./lib/child-env.mjs";
 import { BROWSERS, EXTENSION_DIR as EXTENSION, browserSelection, extensionPlan, runBrowserSetup, selectBrowser } from "./lib/browser-setup.mjs";
 
@@ -393,36 +394,93 @@ function doctorNextActions(report, health) {
   return actions;
 }
 
-function compareVersions(left, right) {
-  const parse = (value) => String(value || "").replace(/^v/, "").split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    if ((a[index] || 0) !== (b[index] || 0)) return (a[index] || 0) > (b[index] || 0) ? 1 : -1;
-  }
-  return 0;
+async function checkForUpdates() {
+  const result = await checkForUpdate(VERSION, process.env.KORSAN_UPDATE_BASE_URL || undefined);
+  if (!result.ok) return { ok: false, error: result.error };
+  return {
+    ok: true,
+    latest_version: result.latestVersion,
+    update_available: result.updateAvailable,
+    release_url: result.releaseUrl,
+    upgrade_hint: "Run: korsan-mcp setup update (then restart your MCP client session).",
+  };
 }
 
-async function checkForUpdates() {
+async function runUpdate({ checkOnly = false, toTag = null, json = false } = {}) {
+  const baseUrl = process.env.KORSAN_UPDATE_BASE_URL || undefined;
+  const modeInfo = detectInstallMode(SERVER);
+  const say = (line) => { if (!json) console.log(line); };
+  let release;
   try {
-    const response = await fetch("https://api.github.com/repos/KorsanProject/KorsanMCP/releases/latest", {
-      headers: { accept: "application/vnd.github+json", "user-agent": "korsan-mcp-doctor" },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) return { ok: false, error: "GitHub latest-release check returned HTTP " + response.status };
-    const release = await response.json();
-    const latest = String(release.tag_name || "").replace(/^v/, "");
-    if (!latest) return { ok: false, error: "GitHub latest release had no tag_name" };
-    return {
-      ok: true,
-      latest_version: latest,
-      update_available: compareVersions(latest, VERSION) > 0,
-      release_url: release.html_url || null,
-      upgrade_hint: "Re-run the installer (docs/INSTALL.md) or update this checkout, then restart your MCP client and reload the extension.",
-    };
+    release = toTag ? await fetchReleaseByTag(toTag, baseUrl) : await fetchLatestRelease(baseUrl);
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    const report = { mode: modeInfo.mode, currentVersion: VERSION, error: String((err && err.message) || err) };
+    if (json) console.log(JSON.stringify(report, null, 2));
+    else console.error("Update check failed: " + report.error);
+    return 1;
   }
+  const report = {
+    mode: modeInfo.mode,
+    root: modeInfo.root,
+    currentVersion: VERSION,
+    latestVersion: release.version,
+    updateAvailable: release.version ? compareVersions(release.version, VERSION) > 0 : false,
+    releaseUrl: release.url,
+    updated: false,
+  };
+  if (checkOnly || !report.updateAvailable) {
+    if (json) console.log(JSON.stringify(report, null, 2));
+    else say("Installed " + VERSION + " (" + modeInfo.mode + "). Latest release: " + (release.version || "unknown") + (report.updateAvailable ? " — run `korsan-mcp setup update` to install it." : " — you are up to date."));
+    return 0;
+  }
+  try {
+    if (modeInfo.mode === "git") {
+      const done = await performGitUpdate(modeInfo.root, say);
+      report.installedVersion = done.installedVersion;
+      report.updated = true;
+    } else if (modeInfo.mode === "app") {
+      const done = await performAppUpdate({ release, home: korsanHome(), log: say });
+      report.installedVersion = done.installedVersion;
+      report.backupPath = done.backupPath;
+      report.checksumVerified = done.checksumVerified;
+      report.updated = true;
+    } else if (modeInfo.mode === "npm") {
+      report.manualAction = "npm update -g korsan-mcp (or reinstall the latest from npm), then restart your MCP client session.";
+      if (json) console.log(JSON.stringify(report, null, 2));
+      else say(report.manualAction);
+      return 0;
+    } else {
+      report.manualAction = "This install location is not auto-updatable (no git checkout, npm package, or installer app dir detected). Reinstall with scripts/install.ps1 or scripts/install.sh from INSTALL.md, then updates run through this command.";
+      if (json) console.log(JSON.stringify(report, null, 2));
+      else say(report.manualAction);
+      return 1;
+    }
+  } catch (err) {
+    report.error = String((err && err.message) || err);
+    if (json) console.log(JSON.stringify(report, null, 2));
+    else console.error("Update failed: " + report.error);
+    return 1;
+  }
+  // Best-effort extension reload so the browser picks up new engine code
+  // without creating a duplicate instance (same-path reload in place).
+  try {
+    const selection = browserSelection();
+    const setup = await runBrowserSetup(selection, "install");
+    report.extensionReload = setup?.status ?? null;
+  } catch {
+    report.extensionReload = "failed";
+  }
+  const health = await readBridgeHealth({ timeoutMs: 800 }).catch(() => null);
+  report.clientRestartRequired = Boolean(health && health.serverVersion !== report.installedVersion);
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    say("Updated to " + report.installedVersion + (report.backupPath ? " (previous version backed up at " + report.backupPath + ")" : "") + ".");
+    if (report.extensionReload && report.extensionReload !== "failed") say("Extension reload: " + report.extensionReload + ".");
+    else say("Reload the extension manually: korsan-mcp setup extension --install");
+    if (report.clientRestartRequired) say("Restart your MCP client session so it launches the new server version, then run korsan_status.");
+  }
+  return report.updated ? 0 : 1;
 }
 
 async function doctor(json, { bundle = false, checkUpdates = false } = {}) {
@@ -620,6 +678,7 @@ export async function runSetup(args) {
         "       korsan-mcp setup extension --list",
         "       korsan-mcp setup instructions [--list | --write CLIENT [FILE]]",
         "       korsan-mcp setup doctor [--json] [--bundle] [--check-updates]",
+        "       korsan-mcp setup update [--check] [--json] [--to TAG]",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
         "Use setup quick to configure the client and set up the extension in the open browser.",
@@ -652,6 +711,19 @@ export async function runSetup(args) {
         return await extensionSetup(options.mode, await runBrowserSetup(selection, options.mode.slice(2)));
       }
       return await extensionSetup(options.mode, { browser: await selectBrowser(options.browser, options.executable, options.current) });
+    }
+    if (name === "update") {
+      const flags = args.slice(1);
+      let toTag = null;
+      for (let index = 0; index < flags.length; index += 1) {
+        if (flags[index] === "--to") {
+          toTag = flags[index + 1] || null;
+          index += 1;
+        } else if (flags[index] !== "--check" && flags[index] !== "--json") {
+          throw new Error("Unknown update option: " + flags[index]);
+        }
+      }
+      return await runUpdate({ checkOnly: flags.includes("--check"), toTag, json: flags.includes("--json") });
     }
     if (name === "doctor" && args.slice(1).every((flag) => ["--json", "--bundle", "--check-updates"].includes(flag))) {
       const flags = new Set(args.slice(1));

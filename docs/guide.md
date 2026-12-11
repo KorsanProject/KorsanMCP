@@ -127,6 +127,24 @@ A running KorsanMCP bridge can be shared by multiple MCP clients. If the client 
 2. `korsan_prompt { "task": "say hi in one sentence", "contract": "none" }` → `provider: claude`.
 3. `korsan_web { "prompt": "today's date" }` → sourced answer.
 
+### Updating
+
+```sh
+korsan-mcp setup update --check   # report only: current vs latest release
+korsan-mcp setup update           # update in place
+```
+
+The command detects how you installed KorsanMCP and updates that way:
+
+| Install type | How it updates |
+|---|---|
+| Git checkout | `git pull --ff-only` (refuses a dirty tree), then reloads the extension from the checkout |
+| Installer app copy (`~/.korsan-mcp/app`, the default installer) | Downloads the release source tarball, **verifies its SHA-256** against the release `SHA256SUMS.txt`, swaps it in with the previous version kept as `app.old`; your threads and config are untouched, then reloads the extension in place |
+| npm global package | Prints the exact `npm update -g korsan-mcp` command (run it yourself, then restart the client) |
+| Anything else (zip/manual copy) | Explains and points at the installer; nothing is overwritten blindly |
+
+`setup doctor --check-updates` reports whether a newer release exists. Related: only one Korsan MCP Bridge extension should be enabled per bridge port — the server rejects a second instance loaded from a different folder, and the installer refuses to create one.
+
 ## Tools
 
 | Tool | Purpose |

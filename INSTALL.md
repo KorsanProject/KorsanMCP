@@ -67,3 +67,12 @@ Click **Reload** if the extension is already loaded from that path. If you need 
 Quick setup checks the bridge after loading the extension. If the client needs to load its new configuration, start a fresh client session and run `korsan_status`. A working setup has `extension_connected: true`. `korsan-mcp setup doctor --json` reports the installed, running bridge, and connected extension versions.
 
 Report any remaining restart, browser action, or provider sign-in in one short message. A health check is enough for installation verification.
+
+## Update an existing install
+
+```sh
+korsan-mcp setup update --check   # what would change (no changes made)
+korsan-mcp setup update           # update in place, then restart your MCP client session
+```
+
+`setup update` detects the install type: git checkouts fast-forward with `git pull --ff-only` (refuses a dirty tree); installer app copies download the checksum-verified release tarball and swap it in with the previous version kept as `~/.korsan-mcp/app.old` (threads and client configuration are untouched); npm installs print the exact `npm update -g korsan-mcp` command. The extension is reloaded in place afterwards — keep exactly one enabled Korsan MCP Bridge per browser profile; newer servers reject a duplicate instance loaded from another folder, and the installer refuses to load one next to an existing card.

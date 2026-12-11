@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,7 @@ import {
   PROVIDER_INFO,
   hintFor,
 } from "./lib/providers.mjs";
+import { checkForUpdate, korsanHome } from "./lib/update.mjs";
 
 const LOG_LEVELS = { debug: 0, info: 1, notice: 1, warning: 2, error: 3, critical: 3, alert: 3, emergency: 3 };
 let logLevel = "info";
@@ -1565,7 +1567,30 @@ async function handleRequest(message, transport = STDIO) {
   return replyError(id, -32601, "Method not found: " + method);
 }
 
+// Opt-in (KORSAN_UPDATE_CHECK=1): at most weekly, check GitHub for a newer
+// release and log one warning line. Off by default; never blocks startup.
+async function scheduleOptInUpdateCheck() {
+  if (process.env.KORSAN_UPDATE_CHECK !== "1") return;
+  try {
+    const home = korsanHome();
+    const stateFile = path.join(home, "update-check.json");
+    let state = {};
+    try { state = JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { /* first run */ }
+    const WEEK_MS = 7 * 24 * 3600 * 1000;
+    if (state.lastCheckedAt && Date.now() - state.lastCheckedAt < WEEK_MS) return;
+    const result = await checkForUpdate(VERSION, process.env.KORSAN_UPDATE_BASE_URL || undefined);
+    try {
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(stateFile, JSON.stringify({ lastCheckedAt: Date.now(), latestVersion: result.ok ? result.latestVersion : null }), "utf8");
+    } catch { /* state is best-effort */ }
+    if (result.ok && result.updateAvailable) {
+      log("Update available: " + result.latestVersion + " (installed " + VERSION + ") — run: korsan-mcp setup update", "warning");
+    }
+  } catch { /* network/timing must never break startup */ }
+}
+
 function startServer() {
+  void scheduleOptInUpdateCheck();
   const http = listenPcHttp({
     log,
     dispatch: (message) => message.id === undefined ? undefined : handleRequest(message, PC_HTTP),

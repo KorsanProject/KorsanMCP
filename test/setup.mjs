@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import http from "node:http";
@@ -11,6 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { BROWSERS, EXTENSION_DIR, extensionPlan, pickOpenBrowser, selectBrowser } from "../mcp/lib/browser-setup.mjs";
 import { renderClient, runSetup, writeClientConfig } from "../mcp/setup.mjs";
+import { compareVersions, detectInstallMode, parseChecksums, parseTagVersion, performAppUpdate, selectReleaseAssets } from "../mcp/lib/update.mjs";
 import { VERSION } from "../shared/protocol.mjs";
 
 const server = fileURLToPath(new URL("../mcp/server.mjs", import.meta.url));
@@ -570,4 +572,107 @@ test("setup preserves OpenCode V2 MCP settings when creating the server list", a
   const settings = JSON.parse(await readFile(file, "utf8"));
   assert.deepEqual(settings.mcp.timeout, timeout);
   assert.deepEqual(settings.mcp.servers, JSON.parse(renderClient("opencode")).mcp.servers);
+});
+
+test("update helpers parse versions, tags, checksums and detect git installs", () => {
+  assert.equal(compareVersions("2.12.0", "2.11.1"), 1);
+  assert.equal(compareVersions("v2.11.1", "2.11.1"), 0);
+  assert.equal(compareVersions("2.9.0", "2.11.0"), -1);
+  assert.equal(parseTagVersion("v1.2.3"), "1.2.3");
+  assert.equal(parseTagVersion("release-1"), null);
+  const sums = parseChecksums("abc123  file.tar.gz\n" + "f".repeat(64) + "  other.zip\nnot-a-sum-line\n");
+  assert.equal(sums.get("other.zip"), "f".repeat(64));
+  const selected = selectReleaseAssets({
+    tag_name: "v9.9.9",
+    html_url: "https://example.invalid/r",
+    assets: [
+      { name: "korsan-mcp-v9.9.9.tar.gz", browser_download_url: "https://example.invalid/t.tgz" },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.invalid/sums" },
+    ],
+  });
+  assert.equal(selected.version, "9.9.9");
+  assert.equal(selected.tarball.browser_download_url, "https://example.invalid/t.tgz");
+  assert.equal(selected.checksums.name, "SHA256SUMS.txt");
+  const mode = detectInstallMode(server);
+  assert.equal(mode.mode, "git");
+});
+
+async function mockReleaseServer(context, { tag, tarballBuffer }) {
+  const version = tag.replace(/^v/, "");
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const base = "http://127.0.0.1:" + server.address().port;
+    if (url.pathname.endsWith("/releases/latest") || url.pathname.includes("/releases/tags/")) {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        tag_name: tag,
+        html_url: base + "/release",
+        assets: [
+          { name: "korsan-mcp-" + tag + ".tar.gz", browser_download_url: base + "/dl/korsan-mcp-" + tag + ".tar.gz" },
+          { name: "SHA256SUMS.txt", browser_download_url: base + "/dl/SHA256SUMS.txt" },
+        ],
+      }));
+    } else if (url.pathname.endsWith(".tar.gz")) {
+      res.end(tarballBuffer);
+    } else if (url.pathname.endsWith("SHA256SUMS.txt")) {
+      const hash = createHash("sha256").update(tarballBuffer).digest("hex");
+      res.end(hash + "  korsan-mcp-" + tag + ".tar.gz\n");
+    } else {
+      res.statusCode = 404;
+      res.end("nf");
+    }
+    void version;
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+test("setup update --check reports the latest release from a mock GitHub API", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  const base = await mockReleaseServer(context, { tag: "v9.9.9", tarballBuffer: Buffer.from("unused") });
+  const previous = process.env.KORSAN_UPDATE_BASE_URL;
+  process.env.KORSAN_UPDATE_BASE_URL = base;
+  context.after(() => {
+    if (previous === undefined) delete process.env.KORSAN_UPDATE_BASE_URL;
+    else process.env.KORSAN_UPDATE_BASE_URL = previous;
+  });
+  assert.equal(await runSetup(["update", "--check", "--json"]), 0);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.mode, "git");
+  assert.equal(report.latestVersion, "9.9.9");
+  assert.equal(report.updateAvailable, true);
+  assert.equal(report.updated, false);
+});
+
+test("app update downloads, verifies checksum, swaps with backup and preserves threads", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "korsan-update-"));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const srcParent = path.join(dir, "src");
+  const srcRoot = path.join(srcParent, "korsan-mcp-v9.9.9");
+  await mkdir(path.join(srcRoot, "mcp"), { recursive: true });
+  await writeFile(path.join(srcRoot, "package.json"), JSON.stringify({ name: "korsan-mcp", version: "9.9.9" }));
+  await writeFile(path.join(srcRoot, "mcp", "server.mjs"), "// fake server\n");
+  const tarball = path.join(dir, "korsan-mcp-v9.9.9.tar.gz");
+  const tar = childProcess.spawnSync("tar", ["-czf", tarball, "-C", srcParent, "korsan-mcp-v9.9.9"], { encoding: "utf8" });
+  assert.equal(tar.status, 0, tar.stderr);
+
+  const home = path.join(dir, "home");
+  await mkdir(path.join(home, "app"), { recursive: true });
+  await writeFile(path.join(home, "app", "package.json"), JSON.stringify({ name: "korsan-mcp", version: "0.0.1" }));
+  await writeFile(path.join(home, "threads.json"), JSON.stringify({ keep: true }));
+
+  const base = await mockReleaseServer(context, { tag: "v9.9.9", tarballBuffer: await readFile(tarball) });
+  const release = {
+    version: "9.9.9",
+    tag: "v9.9.9",
+    tarballAsset: { name: "korsan-mcp-v9.9.9.tar.gz", url: base + "/dl/korsan-mcp-v9.9.9.tar.gz" },
+    checksumsAsset: { name: "SHA256SUMS.txt", url: base + "/dl/SHA256SUMS.txt" },
+  };
+  const done = await performAppUpdate({ release, home, log: () => {} });
+  assert.equal(done.installedVersion, "9.9.9");
+  assert.equal(done.checksumVerified, true);
+  assert.equal(JSON.parse(await readFile(path.join(home, "app", "package.json"), "utf8")).version, "9.9.9");
+  assert.equal(JSON.parse(await readFile(path.join(home, "app.old", "package.json"), "utf8")).version, "0.0.1");
+  assert.deepEqual(JSON.parse(await readFile(path.join(home, "threads.json"), "utf8")), { keep: true });
 });

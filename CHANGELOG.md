@@ -7,6 +7,21 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-11
+
+### Added
+
+- Proper update system: `korsan-mcp setup update [--check] [--json] [--to TAG]` detects the install type and updates in place — git checkouts fast-forward (dirty trees refused), installer app copies download the checksum-verified release tarball and swap with an `app.old` backup (threads/config preserved), npm installs get the exact update command, unknown layouts are left untouched with guidance. Doctor's update hint now points here.
+- Release workflow publishes a source tarball (`korsan-mcp-<tag>.tar.gz`) plus `SHA256SUMS.txt` alongside the extension ZIPs.
+- Opt-in weekly update check at server startup (`KORSAN_UPDATE_CHECK=1`, throttled via `~/.korsan-mcp/update-check.json`).
+- Duplicate-instance prevention: the bridge leader identifies the connected extension by runtime id and rejects a second instance loaded from a different folder (same-id reloads still reconnect); the rejected instance stops reconnecting instead of stealing the connection. The Windows installer automation likewise refuses to load a second copy next to an existing different-id card and explains the cleanup. `korsan_status` reports duplicate-extension rejections.
+- PC HTTP transport also serves the read-only `korsan_status` and `korsan_search` tools (ask/prompt agent tools remain stdio-only).
+- Turkish error hints for the Brave/no-extension codes when `KORSAN_LANG=tr` is set.
+
+### Fixed
+
+- Compressed PDF text extraction in the Brave document fallback (latin1 vs windows-1252 byte corruption).
+
 ## [2.11.1] - 2026-12-11
 
 ### Fixed
@@ -209,6 +224,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.12.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.12.0
 [2.11.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.1
 [2.11.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.0
 [2.10.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.10.0
