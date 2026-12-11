@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Korsan MCP Bridge",
   "short_name": "Korsan MCP",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "minimum_chrome_version": "116",
   "description": "One local bridge for Claude, Qwen, Hark, Google AI Mode and Brave Leo through your signed-in Chrome session. No API keys, no tabs, no cookie export.",
   "permissions": ["alarms", "cookies", "declarativeNetRequest", "storage", "tabs"],

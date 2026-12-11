@@ -10,7 +10,7 @@ import { pcFileTools, pcWorkspace } from "./lib/pc-files.mjs";
 import { HTTP_PROTOCOLS, listenPcHttp } from "./lib/pc-http.mjs";
 import { pcCommandTools } from "./lib/pc-jobs.mjs";
 import { ToolError } from "./lib/tool-error.mjs";
-import { getThread, putThread, threadCount } from "./lib/threads.mjs";
+import { getThread, listThreads, putThread, threadCount } from "./lib/threads.mjs";
 import { CONTRACT_NAMES, parseContract, repairMessage } from "../shared/contracts.mjs";
 import { agentTask, CLIENT_INSTRUCTIONS, firstMessage, followUpMessage, PC_FILE_ROUTING, WEB_TOOL_ROUTING, webTask } from "../shared/prompt.mjs";
 import {
@@ -31,8 +31,26 @@ import {
   PROVIDER_INFO,
 } from "./lib/providers.mjs";
 
-const log = (message) => process.stderr.write("[korsan-mcp] " + message + "\n");
+const LOG_LEVELS = { debug: 0, info: 1, notice: 1, warning: 2, error: 3, critical: 3, alert: 3, emergency: 3 };
+let logLevel = "info";
+const log = (message, level = "info") => {
+  if ((LOG_LEVELS[level] ?? 1) < (LOG_LEVELS[logLevel] ?? 1)) return;
+  process.stderr.write("[korsan-mcp] " + message + "\n");
+};
 const bridge = new Bridge({ port: PORT, log });
+let activeProgressToken = null;
+bridge.onProgress = (evt) => {
+  if (activeProgressToken === null || activeProgressToken === undefined) return;
+  const params = { progressToken: activeProgressToken, progress: Number(evt.progress) || 0 };
+  if (evt.total !== null && evt.total !== undefined) params.total = evt.total;
+  if (evt.message) params.message = String(evt.message).slice(0, 300);
+  try {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params }) + "\n");
+  } catch { /* progress is cosmetic */ }
+};
+const STORE_TRANSCRIPTS = process.env.KORSAN_STORE_TRANSCRIPTS === "1";
+let braveRateFailures = 0;
+let braveCoolDownUntil = 0;
 const workspace = pcWorkspace();
 const pcFiles = pcFileTools(workspace);
 const pcCommands = pcCommandTools(workspace);
@@ -430,6 +448,7 @@ async function runReply(args) {
       quote_context: args.quote_context,
       edit: args.edit,
       auto_followup: args.auto_followup,
+      verify_citations: args.verify_citations,
       timeout_ms: args.timeout_ms,
     });
   }
@@ -511,19 +530,26 @@ async function runWebProvider(explicitProvider, args) {
   }
   if (args.thread_id && !thread) throw new ToolError("Unknown thread_id " + args.thread_id + ".", "protocol");
   let migratedFrom = null;
+  let migratedTranscript = null;
   if (thread && explicitProvider && explicitProvider !== thread.provider) {
     if (args.migrate !== true) {
       throw new ToolError("Thread " + thread.id + " belongs to " + thread.provider + "; korsan_reply continues it there, or pass migrate:true with provider " + explicitProvider + " to restart it on " + explicitProvider + ".", "protocol");
     }
     migratedFrom = thread.provider;
+    migratedTranscript = Array.isArray(thread.transcript) ? thread.transcript : null;
     thread = null;
   }
   const provider = explicitProvider || thread?.provider || "googleai";
   const prompt = String(args.prompt || args.question || "").trim();
   if (!prompt) throw new ToolError("prompt is required");
-  const taskPrompt = migratedFrom
-    ? "[Continuing a conversation that started on " + migratedFrom + "; its earlier turns are not visible here.]\n\n" + prompt
-    : prompt;
+  const migratedContext = migratedTranscript && migratedTranscript.length
+    ? "[Continuing a conversation that started on " + migratedFrom + ". Previous exchange:\n"
+      + migratedTranscript.slice(-2).map((entry) => (entry.role === "user" ? "User: " : migratedFrom + ": ") + String(entry.text || "").slice(0, 1000)).join("\n")
+      + "\n]\n\n"
+    : migratedFrom
+      ? "[Continuing a conversation that started on " + migratedFrom + "; its earlier turns are not visible here.]\n\n"
+      : "";
+  const taskPrompt = migratedContext + prompt;
   const requestedTimeout = args.timeout_ms === undefined ? null : clampTimeout(args.timeout_ms, DEFAULTS.webTimeoutMs);
   const images = Array.isArray(args.images) ? args.images : [];
   const attachments = Array.isArray(args.attachments) ? args.attachments : [];
@@ -570,13 +596,27 @@ async function runWebProvider(explicitProvider, args) {
       includeHtml,
       timeoutMs: requestedTimeout,
     };
+  if (provider === "brave" && Date.now() < braveCoolDownUntil) {
+    throw new ToolError("Brave Leo is cooling down after repeated rate-limit errors. Retry after " + Math.ceil((braveCoolDownUntil - Date.now()) / 1000) + "s.", "brave_rate_limited");
+  }
   let result;
   if (!(await ensureBridge())) {
     throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
   }
   try {
     result = await bridge.rpc(provider, "ask", payload, requestedTimeout ? requestedTimeout + 30000 : 0);
+    if (provider === "brave") {
+      braveRateFailures = 0;
+      braveCoolDownUntil = 0;
+    }
   } catch (err) {
+    if (provider === "brave" && err && (err.code === "brave_challenge" || err.code === "brave_rate_limited")) {
+      braveRateFailures += 1;
+      if (braveRateFailures >= 3) {
+        braveCoolDownUntil = Date.now() + 60000;
+        braveRateFailures = 0;
+      }
+    }
     const wrapped = new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
     if (err && err.detail) wrapped.detail = err.detail;
     throw wrapped;
@@ -584,6 +624,24 @@ async function runWebProvider(explicitProvider, args) {
   const retrievedAt = new Date().toISOString();
   const answer = String(result.answer || result.text || "").trim();
   const citations = result.citations || result.sources || [];
+  if (provider === "brave" && args.verify_citations === true && citations.length) {
+    await Promise.all(citations.slice(0, 20).map(async (citation) => {
+      if (!citation || typeof citation !== "object" || !citation.url) return;
+      try {
+        const check = await fetch(citation.url, {
+          method: "HEAD",
+          redirect: "follow",
+          signal: AbortSignal.timeout(5000),
+          headers: { "user-agent": "KorsanMCP citation check" },
+        });
+        citation.alive = check.status < 400;
+        citation.httpStatus = check.status;
+      } catch {
+        citation.alive = false;
+        citation.httpStatus = null;
+      }
+    }));
+  }
   const imagesOut = result.images || [];
   const threadId = thread ? thread.id : newThreadId();
   const chatId = result.threadId || result.conversationId || thread?.chatId || null;
@@ -606,6 +664,9 @@ async function runWebProvider(explicitProvider, args) {
     lastContract: "none",
     createdAt: thread ? thread.createdAt : Date.now(),
     updatedAt: Date.now(),
+    ...(STORE_TRANSCRIPTS
+      ? { transcript: [...(thread?.transcript || []), { role: "user", text: prompt.slice(0, 2000), at: Date.now() }, { role: "provider", text: answer.slice(0, 8000), at: Date.now() }].slice(-20) }
+      : thread?.transcript ? { transcript: thread.transcript } : {}),
   };
   await putThread(record);
   // Brave answers already end with markdown source links; only append the
@@ -659,6 +720,7 @@ async function runWebProvider(explicitProvider, args) {
       usage: result.usage || null,
       enrichments: result.enrichments || [],
       migrated_from: migratedFrom,
+      entities: result.entities || [],
       brave_share_url: result.shareUrl || null,
       timings: result.timings || null,
       retrieved_at: retrievedAt,
@@ -693,9 +755,14 @@ async function runWebBoth(args) {
     if (url) seenUrls.add(url);
     citations.push(citation);
   }
+  const googleUrls = new Set((google?.citations || []).map((citation) => citation && citation.url).filter(Boolean));
+  const consensusUrls = (brave?.citations || []).map((citation) => citation && citation.url).filter((url) => url && googleUrls.has(url));
   const sections = [];
   if (google) sections.push("## Google AI Mode\n\n" + (google.answer || ""));
   if (brave) sections.push("## Brave Leo\n\n" + (brave.answer || ""));
+  if (consensusUrls.length) {
+    sections.push("## Consensus (cited by both)\n\n" + consensusUrls.slice(0, 10).map((url) => "- " + url).join("\n"));
+  }
   if (errors.length) sections.push("Provider errors:\n" + errors.map((item) => "- " + item.provider + ": " + item.error).join("\n"));
   const retrievedAt = brave?.retrieved_at || google?.retrieved_at || new Date().toISOString();
   return {
@@ -711,6 +778,7 @@ async function runWebBoth(args) {
       sources: citations,
       images: [...(google?.images || []), ...(brave?.images || [])],
       threads: { googleai: google?.thread_id || null, brave: brave?.thread_id || null },
+      consensus_urls: consensusUrls,
       googleai: google,
       brave,
       google_thread_id: google?.google_thread_id || null,
@@ -722,27 +790,76 @@ async function runWebBoth(args) {
   };
 }
 
+async function runWebRace(args) {
+  if (args.thread_id) {
+    throw new ToolError("provider 'race' starts two new threads and cannot continue an existing thread. Continue one side with korsan_reply and the thread_id returned for it.", "protocol");
+  }
+  const wrap = (promise, provider) => promise.then(
+    (value) => ({ provider, value }),
+    (error) => ({ provider, error }),
+  );
+  const googleWrapped = wrap(runWebProvider("googleai", { ...args, provider: "googleai" }), "googleai");
+  const braveWrapped = wrap(runWebProvider("brave", { ...args, provider: "brave" }), "brave");
+  googleWrapped.catch(() => {});
+  braveWrapped.catch(() => {});
+  const first = await Promise.race([googleWrapped, braveWrapped]);
+  let winner = first;
+  if (!winner.value) {
+    winner = await (first.provider === "googleai" ? braveWrapped : googleWrapped);
+  }
+  if (!winner.value) throw first.error;
+  const value = winner.value;
+  return {
+    content: [{
+      type: "text",
+      text: String(value.content?.[0]?.text || "")
+        + "\n\n[race winner: " + winner.provider + "; the other provider's turn may still finish in the background]",
+    }],
+    structuredContent: { ...value.structuredContent, race: { winner: winner.provider, mode: "race" } },
+  };
+}
+
 async function runWeb(args) {
   const requested = args.provider;
-  if (requested !== undefined && !["googleai", "brave", "auto", "both"].includes(requested)) {
-    throw new ToolError("provider must be googleai, brave, auto, or both.", "protocol");
+  if (requested !== undefined && !["googleai", "brave", "auto", "both", "race"].includes(requested)) {
+    throw new ToolError("provider must be googleai, brave, auto, both, or race.", "protocol");
   }
   if (requested === "both") return runWebBoth(args);
+  if (requested === "race") return runWebRace(args);
   const explicit = requested === "auto" ? pickAutoWebProvider(args) : requested;
   return runWebProvider(explicit, args);
 }
+
+const braveSearchCache = new Map();
+const BRAVE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 
 async function runBraveSearch(args) {
   const query = String(args.query || args.prompt || "").trim();
   if (!query) throw new ToolError("query is required");
   const vertical = pick(args.type || args.vertical, ["web", "news", "images", "videos"], "web");
   const count = Math.min(50, Math.max(1, Number(args.count) || 20));
+  const freshness = args.freshness ? String(args.freshness) : null;
+  if (freshness && !["pd", "pw", "pm", "py", "at"].includes(freshness) && !/^\d{4}-\d{2}-\d{2}to\d{4}-\d{2}-\d{2}$/.test(freshness)) {
+    throw new ToolError("freshness must be pd, pw, pm, py, at, or YYYY-MM-DDtoYYYY-MM-DD.", "protocol");
+  }
+  const country = args.country ? String(args.country).toLowerCase() : null;
+  if (country && !/^[a-z]{2}$/.test(country)) throw new ToolError("country must be a two-letter code such as us or tr.", "protocol");
+  const safesearch = args.safesearch ? pick(String(args.safesearch), ["off", "moderate", "strict"], "moderate") : null;
+  const offset = Math.min(9, Math.max(0, Math.trunc(Number(args.offset) || 0)));
+  const extraSnippets = args.extra_snippets === true;
+  const cacheKey = JSON.stringify({ query, vertical, count, freshness, country, safesearch, offset, extraSnippets });
+  if (args.fresh !== true) {
+    const hit = braveSearchCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < BRAVE_SEARCH_CACHE_TTL_MS) {
+      return { content: hit.value.content, structuredContent: { ...hit.value.structuredContent, cached: true } };
+    }
+  }
   if (!(await ensureBridge())) {
     throw new ToolError("The KorsanMCP bridge is not running: " + (bridgeError || "starting up"), "no_extension");
   }
   let result;
   try {
-    result = await bridge.rpc("brave", "search", { query, vertical, count }, 90000);
+    result = await bridge.rpc("brave", "search", { query, vertical, count, freshness, country, safesearch, offset, extraSnippets }, 90000);
   } catch (err) {
     throw new ToolError(String((err && err.message) || err), (err && err.code) || "upstream");
   }
@@ -756,18 +873,29 @@ async function runBraveSearch(args) {
     const snippet = item.snippet ? "\n   " + String(item.snippet).replace(/\s+/g, " ").trim() : "";
     return head + "\n   " + (item.url || "") + snippet;
   });
-  return {
+  const value = {
     content: [{ type: "text", text: (lines.join("\n") || "(no results)") + "\n\n[provider: brave | search: " + vertical + " | query: " + query + " | retrieved_at: " + retrievedAt + "]" }],
     structuredContent: {
       query,
       type: vertical,
       vertical,
       results,
+      freshness,
+      country,
+      safesearch,
+      offset,
       url: result.url || null,
       retrieved_at: retrievedAt,
       elapsed_ms: result.elapsedMs || 0,
+      cached: false,
     },
   };
+  braveSearchCache.delete(cacheKey);
+  braveSearchCache.set(cacheKey, { at: Date.now(), value });
+  while (braveSearchCache.size > 100) {
+    braveSearchCache.delete(braveSearchCache.keys().next().value);
+  }
+  return value;
 }
 
 function redactMcpPathTokens(text) {
@@ -1113,6 +1241,7 @@ const TOOLS = [
         quote_context: { type: "string", description: "Brave Leo threads only. Surrounding context for quote." },
         edit: { type: "boolean", description: "Brave Leo threads only. Send as an edit of the last turn." },
         auto_followup: { type: "boolean", description: "Brave Leo threads only. Also ask the model's first suggested follow-up in the same conversation." },
+        verify_citations: { type: "boolean", description: "Brave Leo threads only. HEAD-check up to 20 cited sources and annotate alive/httpStatus." },
         timeout_ms: { type: "integer", minimum: LIMITS.minTimeoutMs, maximum: LIMITS.maxTimeoutMs },
       },
       required: ["thread_id", "message"],
@@ -1131,7 +1260,8 @@ const TOOLS = [
       type: "object",
       properties: {
         prompt: { type: "string", minLength: 3, description: "The web question or what the provider should read, describe, or identify in the attached images." },
-        provider: { type: "string", enum: ["googleai", "brave", "auto", "both"], default: "googleai", description: "googleai = Google AI Mode (default). brave = Brave Leo (Ask Brave), with followups/enrichments in the result and deep-research support. auto = Brave for image-source/deep-research questions, Google AI otherwise. both = ask both providers and merge (returns both thread ids; thread_id must be omitted)." },
+        provider: { type: "string", enum: ["googleai", "brave", "auto", "both", "race"], default: "googleai", description: "googleai = Google AI Mode (default). brave = Brave Leo (Ask Brave), with followups/enrichments in the result and deep-research support. auto = Brave for image-source/deep-research questions, Google AI otherwise. both = ask both providers and merge (returns both thread ids; thread_id must be omitted). race = ask both, return the first successful answer (the other keeps running in the background)." },
+        verify_citations: { type: "boolean", description: "Brave Leo only. HEAD-check up to 20 cited sources and annotate each citation with alive/httpStatus." },
         quote: { type: "string", description: "Brave Leo only. Selected text to ask about (contextual explain/search). Pair with query_type." },
         query_type: { type: "string", enum: ["ai_answer", "answer_with_ai_follow_up", "answer_with_ai_elaborate", "normal", "contextual_ask", "contextual_explain", "contextual_search", "infobox_action", "regenerate_answer", "inline_entity", "openai", "board"], description: "Brave Leo only. Brave query type for this turn (for example contextual_explain with quote, or regenerate_answer to redo the last answer)." },
         quote_context: { type: "string", description: "Brave Leo only. Surrounding context for quote." },
@@ -1196,9 +1326,15 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", minLength: 1, description: "Search query." },
+        query: { type: "string", minLength: 1, description: "Search query. Brave operators work inside the query: \"exact phrase\", -term, site:example.com, filetype:pdf." },
         type: { type: "string", enum: ["web", "news", "images", "videos"], default: "web", description: "Brave vertical to search." },
         count: { type: "integer", minimum: 1, maximum: 50, default: 20, description: "Maximum results to return." },
+        freshness: { type: "string", description: "Time filter: pd (day), pw (week), pm (month), py (year), at (any), or a custom YYYY-MM-DDtoYYYY-MM-DD range." },
+        country: { type: "string", description: "Two-letter country code such as us or tr." },
+        safesearch: { type: "string", enum: ["off", "moderate", "strict"], description: "SafeSearch level for this query." },
+        offset: { type: "integer", minimum: 0, maximum: 9, default: 0, description: "Result page offset (0-based, max 9)." },
+        extra_snippets: { type: "boolean", description: "Request up to 5 extra excerpts per result when Brave provides them." },
+        fresh: { type: "boolean", description: "Bypass the 5-minute in-memory result cache." },
       },
       required: ["query"],
     },
@@ -1327,19 +1463,45 @@ const PC_HTTP = {
   protocols: HTTP_PROTOCOLS,
 };
 
+const RESOURCES = [
+  { uri: "korsan://status", name: "KorsanMCP status", description: "Bridge and provider status as JSON.", mimeType: "application/json" },
+  { uri: "korsan://threads", name: "KorsanMCP threads", description: "Stored thread index (ids, providers, turn counts).", mimeType: "application/json" },
+];
+
+const PROMPTS = [
+  { name: "brave_research_verify", description: "Research a question with Brave Leo and verify its claims against sources.", arguments: [{ name: "question", description: "Question to research", required: true }] },
+  { name: "compare_web_providers", description: "Ask Google AI Mode and Brave Leo the same question and compare.", arguments: [{ name: "question", description: "Question to ask both providers", required: true }] },
+];
+
+function handleCancelledRequest(params) {
+  const requestId = params && params.requestId !== undefined ? String(params.requestId) : "?";
+  log("client cancelled request " + requestId + "; stopping running provider calls", "warning");
+  for (const provider of Object.keys(PROVIDER_INFO)) {
+    bridge.rpc(provider, "stop", {}, 10000).catch(() => {});
+  }
+}
+
 async function handleRequest(message, transport = STDIO) {
   const { id, method, params } = message;
+  const isStdio = transport === STDIO;
   if (method === "initialize") {
     const requested = params?.protocolVersion;
     const protocolVersion = !transport.protocols || transport.protocols.includes(requested) ? requested : undefined;
     return reply(id, {
       protocolVersion: protocolVersion || PROTOCOL_VERSION,
-      capabilities: { tools: { listChanged: false } },
+      capabilities: isStdio
+        ? { tools: { listChanged: false }, resources: {}, prompts: {}, logging: {} }
+        : { tools: { listChanged: false } },
       serverInfo: { name: "korsan-mcp", version: VERSION },
       instructions: transport.instructions,
     });
   }
   if (method === "ping") {
+    return reply(id, {});
+  }
+  if (method === "logging/setLevel") {
+    const level = String((params && params.level) || "");
+    if (Object.hasOwn(LOG_LEVELS, level)) logLevel = level;
     return reply(id, {});
   }
   if (method === "tools/list") {
@@ -1351,18 +1513,52 @@ async function handleRequest(message, transport = STDIO) {
     if (typeof name !== "string" || !Object.hasOwn(transport.handlers, name)) {
       return replyError(id, -32602, "Unknown tool: " + (typeof name === "string" ? name : ""));
     }
+    const previousToken = activeProgressToken;
+    activeProgressToken = params?._meta?.progressToken ?? null;
     try {
-      return reply(id, await transport.handlers[name](args));
-    } catch (err) {
-      if (!(err instanceof ToolError)) log("tool " + name + " failed: " + ((err && err.stack) || err));
-      return reply(id, errorResult(err));
+      try {
+        return reply(id, await transport.handlers[name](args));
+      } catch (err) {
+        if (!(err instanceof ToolError)) log("tool " + name + " failed: " + ((err && err.stack) || err), "error");
+        return reply(id, errorResult(err));
+      }
+    } finally {
+      activeProgressToken = previousToken;
     }
   }
   if (method === "resources/list") {
-    return reply(id, { resources: [] });
+    return reply(id, { resources: isStdio ? RESOURCES : [] });
+  }
+  if (method === "resources/read") {
+    const uri = String((params && params.uri) || "");
+    if (!isStdio || !RESOURCES.some((resource) => resource.uri === uri)) {
+      return replyError(id, -32602, "Unknown resource: " + uri);
+    }
+    try {
+      if (uri === "korsan://status") {
+        const out = await runStatus({});
+        return reply(id, { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(out.structuredContent, null, 2) }] });
+      }
+      const threads = await listThreads(50);
+      return reply(id, { contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ threads }, null, 2) }] });
+    } catch (err) {
+      return replyError(id, -32603, String((err && err.message) || err));
+    }
   }
   if (method === "prompts/list") {
-    return reply(id, { prompts: [] });
+    return reply(id, { prompts: isStdio ? PROMPTS : [] });
+  }
+  if (method === "prompts/get") {
+    const name = String((params && params.name) || "");
+    const question = String((params?.arguments?.question) || "").trim();
+    if (!question) return replyError(id, -32602, "arguments.question is required");
+    if (name === "brave_research_verify") {
+      return reply(id, { messages: [{ role: "user", content: { type: "text", text: "Use korsan_web with provider \"brave\" to research this question, then verify each material claim against its cited sources: " + question } }] });
+    }
+    if (name === "compare_web_providers") {
+      return reply(id, { messages: [{ role: "user", content: { type: "text", text: "Use korsan_web with provider \"both\" to ask Google AI Mode and Brave Leo the same question, then compare where they agree and disagree: " + question } }] });
+    }
+    return replyError(id, -32602, "Unknown prompt: " + name);
   }
   return replyError(id, -32601, "Method not found: " + method);
 }
@@ -1386,7 +1582,10 @@ function startServer() {
         return;
       }
       if (!message || typeof message !== "object") return;
-      if (message.id === undefined || message.id === null) return;
+      if (message.id === undefined || message.id === null) {
+        if (message.method === "notifications/cancelled") handleCancelledRequest(message.params);
+        return;
+      }
       handleRequest(message).then(send, (err) => send(replyError(message.id, -32603, String((err && err.message) || err))));
     });
 

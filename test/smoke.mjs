@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import zlib from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { Bridge } from "../mcp/lib/bridge.mjs";
@@ -70,6 +71,8 @@ function createEngineSandbox() {
     FormData,
     File,
     Blob,
+    DecompressionStream,
+    Response,
     AbortController,
     chrome: {
       action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
@@ -405,12 +408,14 @@ check("Brave Leo inlines text documents when upload is disabled and rejects bina
   const BraveEngine = loadBraveEngine(sandbox);
   const inlined = await BraveEngine.ask({
     prompt: "Summarize this document.",
-    attachments: [{ name: "notes.txt", mimeType: "text/plain", bytes: Buffer.from("hello brave").toString("base64") }],
+    attachments: [{ name: "notes.txt", mimeType: "text/plain", bytes: Buffer.from("hello brave sk-12345678901234567890abcd").toString("base64") }],
     timeoutMs: 10000,
   });
   assert.equal(inlined.ok, true, inlined.error);
   assert.equal(inlined.attachments[0].kind, "document-inline");
   assert.match(streamBodies[0].query, /hello brave/);
+  assert.doesNotMatch(streamBodies[0].query, /sk-1234567890/);
+  assert.match(streamBodies[0].query, /sk-REDACTED/);
 
   const binary = await BraveEngine.ask({
     prompt: "Summarize this PDF.",
@@ -530,7 +535,9 @@ check("Brave Leo search, probe, threads and unblock ops", async () => {
     [5, 7], { title: 6, url: 8, description: 9 }, "T1", { title: 10, url: 11, description: 12 },
     "https://example.com/1", "snip1", "T2", "https://example.com/2", "snip2",
   ];
+  const searchUrls = [];
   sandbox.fetch = async (url) => {
+    searchUrls.push(String(url));
     const parsed = new URL(url);
     if (parsed.pathname === "/ask/__data.json") {
       return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
@@ -551,6 +558,14 @@ check("Brave Leo search, probe, threads and unblock ops", async () => {
   assert.equal(search.results[0].title, "T1");
   assert.equal(search.results[0].url, "https://example.com/1");
   assert.equal(search.results[0].snippet, "snip1");
+
+  const filtered = await BraveEngine.search({ query: "x", vertical: "web", count: 5, freshness: "pw", country: "DE", offset: 1, safesearch: "strict" });
+  assert.equal(filtered.ok, true, filtered.error);
+  const filteredUrl = searchUrls.find((entry) => entry.includes("tf=pw"));
+  assert.ok(filteredUrl, "freshness must map to the tf parameter: " + searchUrls.join(" | "));
+  assert.match(filteredUrl, /country=de/);
+  assert.match(filteredUrl, /offset=1/);
+  assert.match(filteredUrl, /safesearch=strict/);
 
   const probe = await BraveEngine.probe();
   assert.equal(probe.ok, true, probe.error);
@@ -625,6 +640,104 @@ check("Brave Leo engine runs end-to-end over real HTTP against a mock Brave serv
   }
 });
 
+check("Brave Leo queues concurrent asks instead of failing busy", async () => {
+  const sandbox = createEngineSandbox();
+  const queries = [];
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-q" + queries.length }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream") {
+      const body = JSON.parse(options.body);
+      queries.push(body.query);
+      if (queries.length === 1) await delay(250);
+      return new Response(JSON.stringify({ type: "text_delta", delta: "answer to " + body.query }) + "\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const [first, second] = await Promise.all([
+    BraveEngine.ask({ prompt: "first question", timeoutMs: 10000 }),
+    BraveEngine.ask({ prompt: "second question", timeoutMs: 10000 }),
+  ]);
+  assert.equal(first.ok, true, first.error);
+  assert.equal(second.ok, true, second.error);
+  assert.deepEqual(queries, ["first question", "second question"]);
+});
+
+check("Brave Leo sends multiple images as one labeled contact sheet", async () => {
+  const sandbox = createEngineSandbox();
+  sandbox.createImageBitmap = async () => ({ width: 800, height: 600, close() {} });
+  sandbox.OffscreenCanvas = class {
+    constructor(width, height) { this.width = width; this.height = height; }
+    getContext() { return { drawImage() {}, fillRect() {}, fillText() {} }; }
+    async convertToBlob() { return new Blob(["sheet-bytes"], { type: "image/jpeg" }); }
+  };
+  let captured = null;
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-sheet" }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream_multimodal") {
+      captured = options.body;
+      return new Response(JSON.stringify({ type: "text_delta", delta: "Two images described." }) + "\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const BraveEngine = loadBraveEngine(sandbox);
+  const png = Buffer.from([1, 2, 3]).toString("base64");
+  const result = await BraveEngine.ask({
+    prompt: "Compare these images.",
+    attachments: [
+      { name: "a.png", mimeType: "image/png", bytes: png },
+      { name: "b.png", mimeType: "image/png", bytes: png },
+    ],
+    timeoutMs: 10000,
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.answer, "Two images described.");
+  assert.equal(captured.get("image_file").name, "image.jpg");
+  assert.match(captured.get("query"), /contact sheet/);
+  assert.match(captured.get("query"), /Image 1 through Image 2/);
+});
+
+check("Brave Leo inlines FlateDecode PDF text when document upload is disabled", async () => {
+  const sandbox = createEngineSandbox();
+  const streamBodies = [];
+  sandbox.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/ask/__data.json") {
+      return new Response(bravePageDataPayload(parsed.searchParams.get("q") || ""), { headers: { "Content-Type": "application/json" } });
+    }
+    if (parsed.pathname === "/api/tap/v1/new") return new Response(JSON.stringify({ id: "conv-pdf" }), { headers: { "Content-Type": "application/json" } });
+    if (parsed.pathname === "/api/tap/v1/stream") {
+      streamBodies.push(JSON.parse(options.body));
+      return new Response(JSON.stringify({ type: "text_delta", delta: "PDF read." }) + "\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    throw new Error("Unexpected Brave request " + parsed.pathname);
+  };
+  const content = "BT /F1 24 Tf 72 720 Td (Lena loves chess and hiking) Tj ET";
+  const compressed = zlib.deflateSync(Buffer.from(content, "utf8"));
+  const pdf = Buffer.concat([
+    Buffer.from("%PDF-1.4\n1 0 obj<</Length " + compressed.length + "/Filter/FlateDecode>>stream\n", "utf8"),
+    compressed,
+    Buffer.from("\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF", "utf8"),
+  ]);
+  const BraveEngine = loadBraveEngine(sandbox);
+  const result = await BraveEngine.ask({
+    prompt: "Summarize this PDF.",
+    attachments: [{ name: "notes.pdf", mimeType: "application/pdf", bytes: pdf.toString("base64") }],
+    timeoutMs: 10000,
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.attachments[0].kind, "document-inline");
+  assert.match(streamBodies[0].query, /Lena loves chess and hiking/);
+});
+
 // ---------------------------------------------------------------------------
 // 2. Boot the real MCP server and a fake extension, then drive every tool.
 // ---------------------------------------------------------------------------
@@ -636,6 +749,7 @@ const child = spawn(process.execPath, [path.join(root, "mcp", "server.mjs")], {
     KORSAN_PC_ROOT: path.join(home, "shared"),
     KORSAN_HTTP_PORT: String(HTTP_PORT),
     KORSAN_HTTP_TOKEN: HTTP_TOKEN,
+    KORSAN_STORE_TRANSCRIPTS: "1",
   },
   stdio: ["pipe", "pipe", "pipe"],
 });
@@ -646,6 +760,7 @@ child.stderr.on("data", (chunk) => { stderr += chunk; });
 
 let nextId = 1;
 const pending = new Map();
+const notifications = [];
 let stdoutBuffer = "";
 child.stdout.setEncoding("utf8");
 child.stdout.on("data", (chunk) => {
@@ -657,6 +772,7 @@ child.stdout.on("data", (chunk) => {
     if (!line) continue;
     let message;
     try { message = JSON.parse(line); } catch { continue; }
+    if (message.method && message.id === undefined) { notifications.push(message); continue; }
     const entry = pending.get(message.id);
     if (!entry) continue;
     pending.delete(message.id);
@@ -666,8 +782,7 @@ child.stdout.on("data", (chunk) => {
   }
 });
 
-function rpc(method, params) {
-  const id = nextId++;
+function rpcWithId(id, method, params) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       if (!pending.has(id)) return;
@@ -677,6 +792,15 @@ function rpc(method, params) {
     pending.set(id, { resolve, reject, timer });
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   });
+}
+
+function rpcRequest(method, params) {
+  const id = nextId++;
+  return { id, promise: rpcWithId(id, method, params) };
+}
+
+function rpc(method, params) {
+  return rpcRequest(method, params).promise;
 }
 
 function tool(name, args) {
@@ -699,6 +823,8 @@ async function waitForBridge() {
 // Real extension bridge in a VM, with stub engines. This exercises the actual
 // provider dispatch and the ok:false -> JSON-RPC error mapping.
 let claudeMode = "ok";
+let braveMode = "ok";
+let braveHangResolve = null;
 let seen = [];
 let lastGoogleRequest;
 let lastBraveRequest;
@@ -788,6 +914,9 @@ function stubEngines() {
       ask: async (args) => {
         record("brave", "ask");
         lastBraveRequest = args;
+        args._progress?.({ progress: 42, message: "working" });
+        if (braveMode === "ratelimit") return { ok: false, error: "Brave Leo rate-limited this session (HTTP 429).", code: "brave_rate_limited" };
+        if (braveMode === "hang") return new Promise((resolve) => { braveHangResolve = resolve; });
         if (!args.prompt) return { ok: false, error: "Prompt is empty" };
         const continued = Boolean(args.threadId || args.conversationId);
         return {
@@ -804,7 +933,11 @@ function stubEngines() {
         };
       },
       status: async () => ({ mode: "api", busy: false, last: null }),
-      stop: async () => ({ ok: true, stopped: true }),
+      stop: async () => {
+        record("brave", "stop");
+        if (braveHangResolve) { const resolve = braveHangResolve; braveHangResolve = null; resolve({ ok: false, error: "Stopped" }); }
+        return { ok: true, stopped: true };
+      },
       unblock: async () => { record("brave", "unblock"); return { ok: true, opened: "https://search.brave.com/ask", message: "Reloaded the Brave Ask tab so its browser check can run there." }; },
       diagnostics: async () => ({ ok: true }),
       probe: async () => { record("brave", "probe"); return { ok: true, country: "us", paid: false, documentUploadEnabled: false }; },
@@ -1227,6 +1360,7 @@ check("korsan_web provider brave returns a Brave Leo answer, sources and followu
   assert.equal(lastBraveRequest.research, false);
   assert.doesNotMatch(JSON.stringify(result), /brave-symmetric-key/);
   assert.doesNotMatch(fs.readFileSync(path.join(home, "threads.json"), "utf8"), /brave-symmetric-key/);
+  assert.match(fs.readFileSync(path.join(home, "threads.json"), "utf8"), /"transcript"/);
   braveThread = result.structuredContent.thread_id;
 });
 
@@ -1253,7 +1387,7 @@ check("korsan_web rejects unknown web providers and korsan_prompt keeps Brave th
   const rejected = await tool("korsan_web", { prompt: "anything", provider: "bing", timeout_ms: 30000 });
   assert.equal(rejected.isError, true);
   assert.equal(rejected.structuredContent.code, "protocol");
-  assert.match(rejected.structuredContent.error, /provider must be googleai, brave, auto, or both/);
+  assert.match(rejected.structuredContent.error, /provider must be googleai, brave, auto, both, or race/);
   const prompt = await tool("korsan_prompt", { task: "continue the brave thread", thread_id: braveThread, contract: "none" });
   assert.equal(prompt.isError, true);
   assert.match(prompt.structuredContent.error, /korsan_reply/);
@@ -1314,6 +1448,96 @@ check("korsan_unblock reaches Brave and korsan_status probe reports the Brave se
   const status = await tool("korsan_status", { probe: true });
   assert.equal(status.structuredContent.providers.brave.probe.country, "us");
   assert.ok(seen.includes("brave.probe"));
+});
+
+check("MCP progress notifications reach the client during Brave asks", async () => {
+  notifications.length = 0;
+  const result = await rpc("tools/call", {
+    name: "korsan_web",
+    arguments: { prompt: "progress please", provider: "brave", timeout_ms: 30000 },
+    _meta: { progressToken: "tok-1" },
+  });
+  assert.equal(result.structuredContent.provider, "brave");
+  const progress = notifications.find((entry) => entry.method === "notifications/progress" && entry.params?.progressToken === "tok-1");
+  assert.ok(progress, "expected a progress notification, got: " + JSON.stringify(notifications));
+  assert.equal(progress.params.progress, 42);
+});
+
+check("MCP notifications/cancelled stops the running Brave ask", async () => {
+  braveMode = "hang";
+  try {
+    const { id, promise } = rpcRequest("tools/call", {
+      name: "korsan_web",
+      arguments: { prompt: "hang please", provider: "brave", timeout_ms: 30000 },
+    });
+    await delay(200);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }) + "\n");
+    const result = await promise;
+    assert.equal(result.isError, true);
+    assert.match(result.structuredContent.error, /Stopped/);
+  } finally {
+    braveMode = "ok";
+    braveHangResolve = null;
+  }
+});
+
+check("resources, prompts and logging are served over MCP", async () => {
+  const listed = await rpc("resources/list", {});
+  assert.ok(listed.resources.some((resource) => resource.uri === "korsan://threads"));
+  const read = await rpc("resources/read", { uri: "korsan://threads" });
+  assert.match(read.contents[0].text, /brave/);
+  const status = await rpc("resources/read", { uri: "korsan://status" });
+  assert.match(status.contents[0].text, /extension_connected/);
+  const prompts = await rpc("prompts/list", {});
+  assert.ok(prompts.prompts.some((prompt) => prompt.name === "brave_research_verify"));
+  const prompt = await rpc("prompts/get", { name: "brave_research_verify", arguments: { question: "test question" } });
+  assert.match(prompt.messages[0].content.text, /test question/);
+  const noQuestion = await rpc("prompts/get", { name: "brave_research_verify", arguments: {} }).catch((err) => err);
+  assert.match(String(noQuestion.message || noQuestion), /question is required/);
+  await rpc("logging/setLevel", { level: "warning" });
+  await rpc("logging/setLevel", { level: "info" });
+});
+
+check("korsan_web race returns the first successful provider answer", async () => {
+  const result = await tool("korsan_web", { prompt: "race please", provider: "race", timeout_ms: 30000 });
+  assert.ok(["googleai", "brave"].includes(result.structuredContent.provider));
+  assert.equal(result.structuredContent.race.winner, result.structuredContent.provider);
+  assert.equal(result.structuredContent.race.mode, "race");
+});
+
+check("korsan_web brave verify_citations annotates citation health", async () => {
+  const result = await tool("korsan_web", { prompt: "verify sources", provider: "brave", verify_citations: true, timeout_ms: 30000 });
+  assert.equal(result.structuredContent.provider, "brave");
+  const citation = result.structuredContent.citations[0];
+  assert.equal(typeof citation.alive, "boolean");
+  assert.ok("httpStatus" in citation);
+});
+
+check("korsan_search caches identical queries for five minutes unless fresh", async () => {
+  const before = seen.filter((entry) => entry === "brave.search").length;
+  await tool("korsan_search", { query: "cache probe query", type: "web", count: 3 });
+  await tool("korsan_search", { query: "cache probe query", type: "web", count: 3 });
+  assert.equal(seen.filter((entry) => entry === "brave.search").length, before + 1);
+  const fresh = await tool("korsan_search", { query: "cache probe query", type: "web", count: 3, fresh: true });
+  assert.equal(fresh.structuredContent.cached, false);
+  assert.equal(seen.filter((entry) => entry === "brave.search").length, before + 2);
+});
+
+check("Brave rate-limit circuit breaker fast-fails after three failures", async () => {
+  braveMode = "ratelimit";
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const failed = await tool("korsan_web", { prompt: "limited " + attempt, provider: "brave", timeout_ms: 30000 });
+      assert.equal(failed.isError, true);
+    }
+    const callsAfterThree = seen.filter((entry) => entry === "brave.ask").length;
+    const blocked = await tool("korsan_web", { prompt: "blocked now", provider: "brave", timeout_ms: 30000 });
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.structuredContent.error, /cooling down/);
+    assert.equal(seen.filter((entry) => entry === "brave.ask").length, callsAfterThree);
+  } finally {
+    braveMode = "ok";
+  }
 });
 
 check("korsan_agent delegates to Hark and returns the conversation id", async () => {

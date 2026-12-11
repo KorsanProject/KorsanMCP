@@ -95,6 +95,18 @@
     if (typeof fn !== "function") return fail("The " + provider + " engine does not implement " + op + ".", "extension");
 
     try {
+      // Optional progress hook: engines may call args._progress({progress,
+      // message}) during long asks; the server turns it into MCP progress
+      // notifications for clients that supplied a progressToken.
+      if (args && typeof args === "object") {
+        args._progress = (payload) => send(ws, {
+          t: "progress",
+          id,
+          progress: payload && typeof payload.progress === "number" ? payload.progress : 0,
+          total: payload && typeof payload.total === "number" ? payload.total : undefined,
+          message: payload && typeof payload.message === "string" ? payload.message : undefined,
+        });
+      }
       const result = await fn.call(engine, args);
       if (result && typeof result === "object" && result.ok === false) {
         return fail(result.error || result.message || provider + " failed", result.code, {

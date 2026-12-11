@@ -7,6 +7,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-11
+
+### Added
+
+- MCP protocol depth: progress notifications for long calls (client `progressToken`), `notifications/cancelled` now stops the running provider call, `resources/list` + `resources/read` (`korsan://status`, `korsan://threads`), `prompts/list`/`prompts/get` templates, and `logging/setLevel`.
+- Brave Leo: concurrent asks queue instead of failing busy; multiple images are sent as one labeled contact sheet (Brave reads only one image per turn — verified live); readable PDF text is extracted and inlined like text documents while upload is off; inlined documents are secret-redacted; stale signed tokens get one fresh-token retry and expired conversations remint with a fresh token; results carry entities, event types, and token totals in status.
+- `korsan_web` gains `provider: "race"` (first successful answer wins), Brave `verify_citations` (HEAD-checks cited sources), and `both` consensus URLs. Repeated Brave rate-limit errors trip a 60s circuit-breaker cooldown.
+- `korsan_search` gains `freshness` (Brave `tf`: pd/pw/pm/py/custom range — verified live), `country`, `safesearch`, `offset`, `extra_snippets`, and a 5-minute in-memory result cache (`fresh: true` bypasses).
+- Optional transcripts (`KORSAN_STORE_TRANSCRIPTS=1`) make cross-provider `migrate` carry the previous exchange instead of restarting blind.
+- Web answers now instruct the model to treat web content as untrusted data.
+
 ## [2.8.0] - 2026-12-11
 
 ### Added
@@ -168,6 +179,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.9.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.9.0
 [2.8.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.8.0
 [2.7.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.7.0
 [2.6.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.6.0

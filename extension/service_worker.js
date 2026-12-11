@@ -60,11 +60,9 @@ korsanBrowser.runtime.onMessage.addListener((message, _sender, sendResponse) => 
         const incoming = Array.isArray(message.conversations) ? message.conversations : [];
         const incomingKeys = message.keys && typeof message.keys === "object" ? message.keys : {};
         const stored = await korsanBrowser.storage.local.get(["braveImportedConversations", "braveConversationKeys"]);
-        const previous = stored.braveImportedConversations && Array.isArray(stored.braveImportedConversations.conversations)
-          ? stored.braveImportedConversations.conversations
-          : [];
+        // The content script sends the web UI's authoritative current list,
+        // so replace rather than merge: deletions in the UI propagate here.
         const byId = new Map();
-        for (const item of previous) if (item && item.id) byId.set(String(item.id), item);
         for (const item of incoming) {
           if (!item || !item.id || typeof item.id !== "string") continue;
           byId.set(item.id, { id: item.id, query: String(item.query || ""), ts: typeof item.ts === "number" ? item.ts : null });

@@ -49,13 +49,14 @@ function fail(message, code) {
   return error;
 }
 
-// One loopback WebSocket for all four engines. Every RPC names its provider, and
+// One loopback WebSocket for all five engines. Every RPC names its provider, and
 // the extension dispatches to the matching engine.
 export class Bridge {
   constructor({ port = PORT, host = HOST, log = () => {} } = {}) {
     this.port = port;
     this.host = host;
     this.log = log;
+    this.onProgress = null;
     this.role = null;
     this.server = null;
     this.extension = null;
@@ -145,7 +146,7 @@ export class Bridge {
         this.pending.delete(id);
         reject(fail("The " + provider + " engine did not answer " + op + " within " + Math.round(timeoutMs / 1000) + "s.", "timeout"));
       }, timeoutMs) : null;
-      this.pending.set(id, { ws, resolve, reject, timer });
+      this.pending.set(id, { ws, resolve, reject, timer, provider, op });
       try {
         ws.send(message);
       } catch (err) {
@@ -293,6 +294,21 @@ export class Bridge {
         version: typeof message.version === "string" ? message.version.slice(0, 64) : null,
         family: ["chromium", "firefox"].includes(message.family) ? message.family : null,
       };
+      return;
+    }
+    if (message?.t === "progress") {
+      const pending = this.pending.get(message.id);
+      if (pending && pending.ws === ws && typeof this.onProgress === "function") {
+        try {
+          this.onProgress({
+            provider: pending.provider,
+            op: pending.op,
+            progress: typeof message.progress === "number" ? message.progress : 0,
+            total: typeof message.total === "number" ? message.total : null,
+            message: typeof message.message === "string" ? message.message : null,
+          });
+        } catch { /* progress reporting must never break the RPC */ }
+      }
       return;
     }
     if (!message || message.t !== "rpc") return;

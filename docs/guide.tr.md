@@ -134,8 +134,8 @@ Brave Leo'ya (Ask Brave) sormak için `korsan_web` çağrısında `provider: "br
 
 #### Brave Leo sınırlamaları
 
-- Tur başına tek ek (en fazla 10 MB görsel veya bir belge). Birden fazla `image_file` alanı Brave modeli tarafından yok sayılır — canlı doğrulandı, bu yüzden engine bunları sessizce düşürmek yerine reddeder.
-- Belge yükleme, Brave'in sunucu taraflı `tapDocumentUpload` işaretini gerektirir (cookie ile açılamaz); işaret kapalıyken metin belgeleri gömülür.
+- Tur başına tek ek (en fazla 10 MB görsel veya bir belge). Birden fazla `image_file` alanı Brave modeli tarafından yok sayılır — canlı doğrulandı; bu yüzden birden fazla görsel, etiketli tek bir contact sheet olarak gönderilir.
+- Belge yükleme, Brave'in sunucu taraflı `tapDocumentUpload` işaretini gerektirir (cookie ile açılamaz); işaret kapalıyken metin belgeleri ve okunabilir PDF metni otomatik gömülür.
 - HEIC/HEIF görseller önce JPEG/PNG'ye çevrilmeli (tarayıcı görsel çözücüleri worker'da okuyamaz).
 - Brave 429 challenge (`brave_challenge`): köprü tarayıcısında search.brave.com/ask üzerinde kontrolü geç (veya açık Ask sekmesinde `korsan_unblock` + `provider: "brave"`), sonra tekrar dene.
 - Conversation symmetric key'leri `threads.json` yerine eklenti depolamasında tutulur. Eklenti depolamasını temizlemek Brave thread'lerini sürdürmeyi unutturur (web arayüzündeki cevaplar etkilenmez).

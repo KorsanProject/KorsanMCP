@@ -32,6 +32,7 @@ KorsanMCP runs locally and bridges MCP clients to signed-in browser sessions. Re
 - unsafe file handling or path traversal;
 - command execution or arbitrary file access bugs;
 - extension permission or origin-boundary issues;
-- malicious content escaping into tool output in unsafe ways.
+- malicious content escaping into tool output in unsafe ways;
+- Ask Brave import sync (`brave-sync.js`): with Brave Leo enabled, the extension copies the web UI's `app.tapConversations` and `app.conversationKeys` localStorage entries (conversation ids, queries, symmetric keys) from `search.brave.com/ask` into extension storage so those conversations can be resumed over MCP. Disable it by setting `braveSyncDisabled` to `true` in the extension's local storage.
 
 Please do not include real user secrets, cookies, or private session data in reports.
