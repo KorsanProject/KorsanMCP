@@ -1602,9 +1602,61 @@ function startServer() {
   void ensureBridge();
 }
 
+async function runCliCall(argv) {
+  const toolName = argv[0];
+  const rest = argv.slice(1);
+  const asText = rest.includes("--text");
+  const jsonArg = rest.find((arg) => arg !== "--text" && !arg.startsWith("--"));
+  let rawArgs = "{}";
+  if (jsonArg !== undefined) {
+    rawArgs = jsonArg;
+  } else if (!process.stdin.isTTY) {
+    rawArgs = await new Promise((resolve) => {
+      let data = "";
+      process.stdin.on("data", (chunk) => { data += chunk; });
+      process.stdin.on("end", () => resolve(data));
+    });
+  }
+  if (!toolName) {
+    console.error("Usage: korsan-mcp call <tool> [jsonArgs] [--text]");
+    return 2;
+  }
+  let argsObject;
+  try {
+    argsObject = JSON.parse(rawArgs || "{}");
+  } catch {
+    console.error("call: arguments must be a JSON object");
+    return 2;
+  }
+  const response = await handleRequest({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: toolName, arguments: argsObject },
+  });
+  await bridge.stop().catch(() => {});
+  pcCommands.stop();
+  if (response.error) {
+    console.log(JSON.stringify(response.error, null, 2));
+    return 1;
+  }
+  const result = response.result;
+  if (asText && result && Array.isArray(result.content)) {
+    console.log(result.content.map((item) => item.text || "").join("\n"));
+  } else {
+    console.log(JSON.stringify(result, null, 2));
+  }
+  return result && result.isError ? 1 : 0;
+}
+
 if (process.argv[2] === "setup") {
   const { runSetup } = await import("./setup.mjs");
   process.exitCode = await runSetup(process.argv.slice(3));
+} else if (process.argv[2] === "call") {
+  process.exitCode = await runCliCall(process.argv.slice(3));
+  // The bridge/HTTP listeners keep the loop alive; exit explicitly after
+  // stdout has had a chance to flush.
+  setTimeout(() => process.exit(process.exitCode || 0), 50);
 } else {
   startServer();
 }

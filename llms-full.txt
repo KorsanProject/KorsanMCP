@@ -1,0 +1,1061 @@
+# KorsanMCP — full text bundle for LLM ingestion
+
+
+===== README.md =====
+# KorsanMCP
+
+[Türkçe](README.tr.md)
+
+KorsanMCP is a local MCP server and browser extension that connects your AI client to services you're signed in to. Your browser sessions provide access without separate API keys.
+
+- **Google AI Mode** finds current information with sources and reads images for text-only models.
+- **Brave Leo** (Ask Brave) also answers with sources and follow-up questions, reads one attached image per turn, and can run deep research. Use `provider: 'brave'` (or `'auto'`/`'both'`) on `korsan_web`; `korsan_search` returns raw Brave results.
+- **Claude** helps plan, review, and write code.
+- **Qwen** can answer directly or take over when Claude is unavailable.
+- **Hark** handles tasks that need its own browser or virtual machine. With PC Bridge, your MCP client can also work with files and the desktop on your PC.
+
+## Install
+
+Paste this into an AI coding agent that can run commands on your computer.
+
+```text
+Install KorsanMCP for this client. Run the command for my OS from the project directory.
+
+Windows PowerShell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1"))) -Agent
+
+macOS or Linux
+korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --agent
+
+Use the JSON result. Stop when ready is true. Ask for the client only if select_client appears. Report any required restart.
+```
+
+Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step.
+
+No MCP client handy? Every tool also runs from the shell: `korsan-mcp call korsan_web '{"prompt":"…","provider":"brave"}'`. Verify any install with `korsan-mcp setup doctor --json` — its `next_actions` field lists the exact recovery commands. Per-client setup commands: `korsan-mcp setup cursor --write`, `korsan-mcp setup codex --write`, `korsan-mcp setup opencode --write` (full list: `korsan-mcp setup --list`).
+
+```mermaid
+flowchart LR
+    C[MCP client / CLI] --> S[KorsanMCP server<br/>stdio MCP + shell call]
+    S -->|"loopback WebSocket :8790"| E[Browser extension]
+    E --> P1[Claude]
+    E --> P2[Qwen]
+    E --> P3[Hark]
+    E --> P4[Google AI Mode]
+    E --> P5[Brave Leo / Search]
+    S --> F[PC Bridge<br/>shared folder]
+```
+
+## Try it
+
+> Use KorsanMCP to check the latest Node.js release and give me the source.
+
+## PC bridge
+
+Use the `pc_` tools to work with a shared folder on Windows, macOS, or Linux. Stdio is the default transport. An optional authenticated Streamable HTTP endpoint serves the file tools on loopback. Local stdio sessions can also opt into desktop capture and input. [PC bridge setup](docs/guide.md#pc-bridge)
+
+[Manual setup and help](docs/guide.md) · [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases) · [License](LICENSE)
+
+
+===== INSTALL.md =====
+# Install KorsanMCP
+
+Keep the desktop browser you use for Claude, Qwen, Hark, Google AI Mode, or Brave Leo open. The installer configures your MCP client and sets up the extension in that browser's open profile. With several browsers open, bring the one you want to the foreground.
+
+## Install from an agent
+
+Run one command from the intended project directory. Agent setup detects the active client from the shell environment. It returns `select_client` when it needs a client profile. Use `-Client NAME` or `--client NAME` to choose explicitly. If the installed launcher is available and up to date, run `korsan-mcp setup quick --json` directly to skip the installer download.
+
+From a KorsanMCP checkout, run `./scripts/install.ps1 -Agent` on Windows or `sh scripts/install.sh --agent` on macOS and Linux.
+
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1"))) -Agent
+```
+
+**macOS or Linux**
+
+```sh
+korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --agent
+```
+
+The downloaded agent installer reuses compatible installations at its release version or newer. It upgrades older installations and reuses a connected extension at the installed version when browser selection is automatic. Pass a source to install from that source or a browser to set up a specific open browser.
+
+Agent setup uses the Codex CLI to add an absent Korsan MCP registration and reuses a matching entry. It returns `configure_client` when an existing entry needs review or automatic registration is unavailable. [Codex MCP setup](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+Stop when `ready` is `true`. Otherwise follow the JSON `actions` in order. Use `config.snippet` or the supplied `config.registration_command` for pending client setup. Use `browser.action`, `browser.page`, and `browser.select` for pending browser setup. When the browser action is `choose-browser`, identify the open browser and supply its name. Use `launch_command` for follow-up commands. Report a required client restart and verify the connection once after completing the actions.
+
+## 1. Run one command
+
+For a manual check of an existing connection, use `korsan_status` or `korsan-mcp setup doctor --json`. To load only the extension, run `korsan-mcp setup extension --install` with the installed launcher.
+
+These examples use OpenCode. Use the active client's profile in place of `opencode`, for example `cursor`, `claude-desktop`, `claude-code`, or `vscode`. Use the user's project directory for a project client.
+
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1"))) -Client opencode -Quick
+```
+
+**macOS or Linux**
+
+```sh
+korsan_installer="$(curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh)" && printf '%s\n' "$korsan_installer" | sh -s -- --client opencode --quick
+```
+
+Run the local installer with the same options from an up-to-date checkout. When the archive server confirms the source is unchanged, quick setup reuses the installed files. Windows can reuse a connected Chromium extension after checking it in the selected profile.
+Windows quick setup also reuses a local checkout or archive when its installed files match. A change to the source or installation triggers a fresh copy.
+
+Quick setup writes supported JSON configs. If the client uses TOML or its own editor, use `-OpenExtensionSetup` or `--open-extension-setup` in place of quick mode, then register the printed stdio command with that client. If Node is missing or too old, install Node.js 20+ and retry. Use the absolute launcher path printed by the installer for any follow-up commands. [Client profiles](docs/guide.md#add-korsanmcp-to-an-mcp-client)
+
+## 2. Finish browser setup if prompted
+
+Windows quick setup uses the open browser window and its file chooser. If setup prints a remaining action, complete it in that window. Agents should use desktop controls for browser pages and native file choosers. `korsan-mcp setup extension --json --current` prints the page and selection path. If the terminal cannot see the desktop, use desktop controls to identify the open browser and get its plan with `korsan-mcp setup extension --json --browser NAME`.
+
+Use `-Browser NAME` on Windows or `--browser NAME` on macOS and Linux to select a specific open browser. `korsan-mcp setup extension --list` lists the built-in profiles. For another compatible desktop fork, pass `chromium` or `firefox` with the absolute application path in `-BrowserPath` or `--browser-path`.
+
+Use the exact path from setup.
+
+- **Chromium-based** browsers use **Developer mode → Load unpacked**. Choose the printed folder. [Chromium extension setup](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+- **Firefox-based** browsers use **Load Temporary Add-on** on the debugging page. Choose the printed `manifest.json`. Repeat this after restarting the browser. [Temporary add-on setup](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+
+Click **Reload** if the extension is already loaded from that path. If you need the user's help, give them the remaining action in the browser they actually have open. Use one enabled KorsanMCP extension per bridge port.
+
+## 3. Check once
+
+Quick setup checks the bridge after loading the extension. If the client needs to load its new configuration, start a fresh client session and run `korsan_status`. A working setup has `extension_connected: true`. `korsan-mcp setup doctor --json` reports the installed, running bridge, and connected extension versions.
+
+Report any remaining restart, browser action, or provider sign-in in one short message. A health check is enough for installation verification.
+
+
+===== docs/guide.md =====
+# KorsanMCP manual guide
+
+[Quick install](../README.md) · [Türkçe rehber](guide.tr.md)
+
+## Features
+
+- **Claude Sonnet 5.5** — prompter: research, plan, review, write code.
+- **Qwen4-Max** — automatic fallback when Claude is unavailable.
+- **Hark** — agentic AI with its own VM/browser for real browser work.
+- **Google AI Mode** — current, sourced answers plus image work.
+- **Brave Leo (Ask Brave)** — sourced answers with follow-ups, one image per turn, and deep research.
+
+> **TL;DR** — Install below, keep the browser open, and your MCP client gains `korsan_prompt` (Claude/Qwen plans & code), `korsan_web` (current answers with sources; Brave Leo via `provider: "brave"`), `korsan_search` (raw Brave results), `korsan_agent` (Hark tasks), plus PC file tools. No MCP client? Every tool also runs from the shell: `korsan-mcp call korsan_web '{"prompt":"…"}'`. Verify anytime with `korsan-mcp setup doctor --json`.
+
+| Your prompt is about… | Use |
+|---|---|
+| Latest version, price, news, docs — anything time-sensitive | `korsan_web` (add `provider: "brave"` for Leo, `"both"` to ask both) |
+| "What does this screenshot/image say / where is it from?" | `korsan_web` with `images` (Brave for source lookup) |
+| Raw ranked links, a specific vertical | `korsan_search` |
+| Plan, decision, review, or rewritten code | `korsan_prompt` (+ `files`/`attachments`, contracts) |
+| Stuck, unsure, need a second opinion | `korsan_consult` |
+| A multi-step task in its own browser/VM | `korsan_agent` |
+| Files on this PC | `pc_list_files` / `pc_search_files` / `pc_read_file` |
+
+More: [Examples](examples.md) · [Agent playbooks](AGENT_PLAYBOOKS.md) · [Troubleshooting](troubleshooting.md) · [FAQ](faq.md) · [Trust model](trust-model.md) · [Tools reference](../TOOLS.md)
+
+## Requirements
+
+- Node 20+ (`node -v`)
+- A compatible Chromium-based or Firefox-based desktop browser signed in to claude.ai, qwen.com, hark.com/chat, or google.com; Brave Leo needs a Brave Search session at search.brave.com/ask (no separate login)
+
+## Install
+
+Linux / macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/install.ps1 | iex
+```
+
+From a checkout:
+
+```sh
+sh scripts/install.sh
+# Windows: powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+The installer prints the launcher and extension paths. Pass `--client cursor` on Linux or macOS, or `-Client cursor` in PowerShell, to print a client configuration during installation.
+
+From a checkout, configure Cursor and set up the extension in your open browser with one command.
+
+```sh
+sh scripts/install.sh --client cursor --quick
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Client cursor -Quick
+```
+
+Use `-Browser NAME` on Windows or `--browser NAME` on macOS and Linux to choose among open browsers. [Quick setup from GitHub](../INSTALL.md)
+
+From a checkout you can also install the launcher with `npm install -g .`. Run `korsan-mcp setup --help` to see the bundled extension path.
+
+## Add KorsanMCP to an MCP client
+
+Run the launcher shown by the installer. From a checkout, start the same setup command with `node mcp/server.mjs setup`.
+
+```sh
+korsan-mcp setup --list
+korsan-mcp setup cursor
+korsan-mcp setup cursor --write
+```
+
+The middle command prints a configuration with absolute paths to Node.js and the server. The last command merges it into Cursor's user configuration, preserves other servers, and backs up the original file when it changes. Supply an explicit file with `--write FILE` to choose another JSON configuration. For a file with JSONC comments or a TOML configuration, merge the printed snippet in the client's editor.
+
+| Client | Setup profile | Configuration |
+|---|---|---|
+| Claude Desktop | `claude-desktop` | User `claude_desktop_config.json` |
+| Claude Code | `claude-code` | Project `.mcp.json` |
+| Codex | `codex` | `[mcp_servers.korsan]` in `config.toml` |
+| GitHub Copilot | `copilot` | Native Copilot user config `mcp-config.json`. For a workspace, supply `--write .mcp.json`. |
+| VS Code editor-managed MCP | `vscode` | Workspace `.vscode/mcp.json` |
+| Cursor and Grok Build Agents Window | `cursor` | User `~/.cursor/mcp.json` |
+| Grok Build Terminal UI | `grok` | `[mcp_servers.korsan]` in `config.toml` |
+| Gemini CLI | `gemini` | User `~/.gemini/settings.json` |
+| Kiro IDE and CLI | `kiro` | User `~/.kiro/settings/mcp.json` |
+| OpenCode | `opencode` | User OpenCode config, including existing V1 and V2 entries |
+| Windsurf / Devin Desktop | `windsurf` | Open the MCP configuration from the app's settings |
+| LM Studio | `lm-studio` | Program → Install → Edit mcp.json |
+| Cline | `cline` | Open the MCP server configuration from Cline |
+| Roo Code | `roo` | Workspace `.roo/mcp.json` |
+| Other local MCP clients | `generic` | Add the generated command and arguments as a stdio server |
+
+Native Copilot and VS Code editor-managed configurations use different formats. `setup opencode --write` preserves the existing Korsan entry's layout and chooses the existing config layout for a new entry. Use `opencode-v1` to request the V1 layout for a new file. [Copilot and VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) · [OpenCode migration guide](https://opencode.ai/docs/migrate-v1/#mcp-servers)
+
+ChatGPT web connects custom MCP servers over HTTP or SSE. KorsanMCP's setup profiles use local stdio. [ChatGPT custom MCP server documentation](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+
+## Load the extension
+
+Run `korsan-mcp setup extension --install` with your browser open. This runs only the browser step. When several browsers are open, setup prefers the foreground browser, then the topmost compatible window. `--browser NAME` selects among open windows. `korsan-mcp setup extension --list` shows the built-in profiles.
+
+Windows uses UI Automation in the selected window. If automation needs help, setup prints the browser action and the path for the chooser. On macOS and Linux use the open browser's desktop controls. Native Wayland sessions may require the agent or user to identify the browser directly.
+
+| Family | Examples | Select in the browser |
+|---|---|---|
+| Chromium-based | Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Thorium, Cromite, Comet, Ecosia, BrowserOS, Catsxp, Ulaa, Wavebox | The printed folder via **Developer mode → Load unpacked** |
+| Firefox-based | Firefox, Zen, Waterfox, LibreWolf, Floorp, Mullvad Browser, Tor Browser, FireDragon, Glide, r3dfox, Mercury | The printed `manifest.json` via **Load Temporary Add-on** |
+
+Setup also checks the engine of unlisted running browsers. For an explicit override, use `--browser chromium` or `--browser firefox` with `--browser-path` and the open browser's absolute executable path. Extension support depends on the desktop build's WebExtensions APIs and local loading controls. [Desktop browser catalog](https://browserwall.org/wall) · [ArchWiki browser list](https://wiki.archlinux.org/title/Web_browsers)
+
+The `chrome` and `firefox` ZIPs in Releases contain the builds for their respective browser families. Keep the MCP server on the same computer. [Extension downloads](https://github.com/KorsanProject/KorsanMCP/releases)
+
+Extension name: **Korsan MCP Bridge**. The toolbar icon shows connected providers (`2/5`); clicking never opens a page.
+
+## Verify
+
+Start KorsanMCP from your client and run `korsan-mcp setup doctor` to check the bridge and browser extension.
+
+A running KorsanMCP bridge can be shared by multiple MCP clients. If the client reported a port conflict, update KorsanMCP and restart the client so it can check the local bridge again.
+
+1. `korsan_status` → `bridge.extension_connected: true`, 5 providers.
+2. `korsan_prompt { "task": "say hi in one sentence", "contract": "none" }` → `provider: claude`.
+3. `korsan_web { "prompt": "today's date" }` → sourced answer.
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `korsan_consult` | Get a second opinion with a question and optional context. Set `need` to `web` for current sources. |
+| `korsan_prompt` | Get a plan, review, or code with file context through Claude with Qwen fallback. |
+| `korsan_reply` | Continue a Claude, Qwen, Google AI Mode, or Brave Leo thread with optional attachments |
+| `korsan_web` | Current info, sources, images. Google AI Mode by default; `provider: 'brave'`, `'auto'`, or `'both'` for Brave Leo variants |
+| `korsan_search` | Direct Brave Search results without an AI answer (web/news/images/videos) |
+| `korsan_agent` | Delegate a task to Hark’s browser or VM. Check `task_status` and evidence from the current request before reporting completion. |
+| `korsan_image` | Return image(s) as MCP image content (URL or local) |
+| `korsan_status` | Bridge + per-provider status |
+| `korsan_models` | Available model ids |
+| `korsan_unblock` | Refresh an open tab after captcha/risk |
+| `korsan_stop` | Cancel a running request |
+
+### Focused web research
+
+Use `korsan_web` to verify current versions, prices, news, schedules, and updated documentation through KorsanMCP's Google AI Mode. The result retains numbered source links from the answer. The UTC `retrieved_at` field records when KorsanMCP received the response. Check source dates to establish how recent the evidence is.
+
+```json
+{"prompt":"Compare the documented installation steps for Chrome and Firefox.","deep":true,"hl":"en","include_html":false}
+```
+
+Continue with `korsan_reply` and the returned `thread_id`. Google AI Mode follow-ups keep the language, research depth, and HTML settings. Pass an option explicitly to update it for that thread.
+
+Set `provider: "brave"` on `korsan_web` to ask Brave Leo (Ask Brave) instead. Brave answers include citations, suggested `followups`, token `usage`, and resolved enrichment results (web/news/images/infobox cards). `deep: true` requests Brave Leo deep research. Brave Leo accepts one image or one document per turn; images are resized to JPEG like the Brave web UI (max 1000px plus a 256px thumbnail), and document uploads require Brave's `tapDocumentUpload` experimental flag to be enabled for the session — when it is off, text-like documents are inlined into the prompt automatically and binary documents fail with a clear `brave_document_disabled` error instead of Brave's generic HTTP 400 page. `provider: "auto"` picks Brave for image-source and deep-research questions and Google AI Mode otherwise; `provider: "both"` asks both providers and merges sources (continue either side with `korsan_reply` and its returned thread id). Conversations you started in the Ask Brave web UI are imported by the extension: pass their 32-hex conversation id as `thread_id` to `korsan_web`/`korsan_reply` to continue them here. Several images in one call are composed into a single labeled contact sheet (Brave itself reads only one image per turn). `provider: "race"` returns the first successful answer from Google AI Mode or Brave Leo. Long calls emit MCP progress notifications when the client supplies a progress token, and cancelling a call from the client stops the running provider turn (as does `korsan_stop`).
+
+#### Brave Leo protocol
+
+The engine mirrors the Ask Brave web app over `tap/v1` (no tab is opened):
+
+```mermaid
+sequenceDiagram
+    participant M as MCP client
+    participant S as KorsanMCP server
+    participant E as Extension (Brave engine)
+    participant B as search.brave.com
+    M->>S: korsan_web {provider:"brave"}
+    S->>E: ask (prompt, attachments, thread state)
+    E->>B: GET /ask/__data.json?q=… (settings + signed token)
+    E->>B: GET /api/tap/v1/new?symmetric_key&nonce&sig → {id}
+    E->>B: POST /api/tap/v1/stream (or stream_multimodal)
+    B-->>E: NDJSON text_delta / citations / enrichments
+    E->>B: POST /api/tap/v1/run_tool (per augment_* tool_use)
+    B-->>E: service_response (web/news/images/infobox…)
+    E-->>S: answer + citations + followups (+ X-Conversation id)
+    S-->>M: text + Sources + structuredContent
+```
+
+#### Brave Leo limitations
+
+- One attachment per turn (image up to 10 MB, or one document). Extra `image_file` fields are ignored by Brave's model — verified live — so several images are sent as one labeled contact sheet instead of silently dropping all but the last.
+- Document upload needs Brave's server-side `tapDocumentUpload` flag (not cookie-settable); text documents and readable PDFs are inlined automatically (best-effort text extraction) while it is off.
+- HEIC/HEIF images need conversion to JPEG/PNG first (browser image decoders cannot read them in the worker).
+- A Brave 429 challenge (`brave_challenge`) means: pass the check on search.brave.com/ask in the bridge browser (or `korsan_unblock` with `provider: "brave"` on an open Ask tab), then retry.
+- Conversation symmetric keys are stored in extension storage, not in `threads.json`. Clearing extension storage forgets how to resume Brave threads (answers in the web UI are unaffected).
+- `provider: "both"` starts two new threads and cannot continue an existing one.
+
+### Read images with a text-only model
+
+Give `korsan_web` a local image path and ask a specific question. KorsanMCP's Google AI Mode analyzes the image and returns text the client can use. Set `include_html: false` for a compact result with the answer, citations, and image links.
+
+```json
+{"prompt":"Transcribe the error message and describe where it appears.","images":["/path/to/screenshot.png"],"include_html":false}
+```
+
+### Client instructions
+
+KorsanMCP advertises these tool choices when the client connects and lists its tools. To include the same guidance in your client's instruction file, copy the Markdown from `korsan-mcp setup instructions`. From a checkout, run `node mcp/server.mjs setup instructions`.
+
+## PC bridge
+
+Stdio remains the default transport for existing MCP clients. Set `KORSAN_PC_ROOT` in the server environment to select a shared folder. The default is `KorsanMCP/shared` in your home directory. Tool paths are relative to this folder. The bridge rejects paths outside it and skips links, `.trash`, and audit folders in listings and search results.
+
+| Tools | Behavior |
+| --- | --- |
+| `pc_list_files`, `pc_search_files`, `pc_read_file`, `pc_read_image`, `pc_read_binary` | Search names or read UTF-8 text up to 200 KB, raster images up to 8 MB, and base64 data up to 4 MB. |
+| `pc_write_file`, `pc_append_file`, `pc_mkdir`, `pc_move_file`, `pc_delete_file` | Write or append up to 1 MB per call. Deletion returns a `trash_path` inside the shared folder. Move the entry back with your file manager to recover it. |
+| `pc_run_command`, `pc_run_background`, `pc_job_status`, `pc_job_kill` | Local stdio diagnostics. Pass `["--version"]` to an installed allowlisted program or `["--check", "file.js"]` to Node. Jobs run from the shared folder with a filtered environment, a timeout of up to 600 seconds, and bounded output in memory. |
+
+PC calls append metadata to `logs/audit.jsonl`. Each `pc_type_text` record contains the character count.
+
+### Desktop tools
+
+Set `KORSAN_PC_DESKTOP=1` in a local stdio client's environment. The desktop tools are `pc_screenshot`, `pc_mouse_move`, `pc_mouse_click`, `pc_type_text`, and `pc_key_press`. Use unscaled desktop coordinates for pointer actions. Screenshots include the image dimensions and the source dimensions.
+
+| Platform | Desktop requirements |
+| --- | --- |
+| Windows | Use an interactive session with Windows PowerShell 5.1. The screenshot shows the cursor with a red crosshair. Text entry uses the clipboard and Ctrl+V. |
+| macOS | Grant Screen & System Audio Recording for capture and Accessibility for input. Text entry uses the clipboard and Command+V. [Apple screen recording settings](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac) · [Apple Accessibility settings](https://support.apple.com/guide/mac-help/mh43185/mac) |
+| Linux | Use ImageMagick for X11 screenshots and `xdotool` for X11 input. Compatible Wayland compositors can capture with `grim` and resize with ImageMagick. [xdotool manual](https://man.archlinux.org/man/xdotool.1.en) |
+
+### Optional Streamable HTTP
+
+Set `KORSAN_HTTP_PORT` and `KORSAN_HTTP_TOKEN` to enable a stateless JSON endpoint on `127.0.0.1`. Use a random token of 32 to 128 base64url characters. Generate one with `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`. Launch `node mcp/server.mjs --daemon` from a checkout for a standalone listener.
+
+Point a local MCP client at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`. A client that needs the token in the local URL can use `/mcp/<token>`. `GET /health` reports listener health. The HTTP tool list contains the shared-folder file tools. [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `KORSAN_MCP_PORT` | `8790` | Single bridge port (MCP + extension) |
+| `KORSAN_MCP_HOME` | `~/.korsan-mcp` | Thread store (`threads.json`) |
+| `KORSAN_CLAUDE_MODEL` | `claude-sonnet-5-5` | Claude model id |
+
+The extension port must match the server; it can be changed via `chrome.storage.local.korsanBridgePort`.
+
+## Limits
+
+- `files`: 4 MB / 60k chars per file, 180k total.
+- `attachments`: 5 files, 20 MB each, 50 MB total.
+- `korsan_image`: 5 images, 20 MB each, 50 MB total. Local: png, jpg/jpeg, gif, webp, bmp, tif/tiff, heic/heif, svg. Remote: `image/*`.
+- `korsan_web` images/attachments: same file limits and formats. Brave Leo (`provider: 'brave'`): one attachment per turn — an image up to 10 MB (resized to JPEG, max 1000px, plus a 256px thumbnail), one document when Brave's `tapDocumentUpload` flag is enabled, or a text-like document inlined automatically while the flag is off.
+- Secret files (`.env*`, `*.pem`, `id_rsa*`, `credentials*`, `secrets.*`, keystores) are never sent; common API keys are masked.
+
+## Uninstall
+
+Linux / macOS:
+
+```sh
+sh scripts/uninstall.sh
+# no repo: curl -fsSL https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/uninstall.sh | sh -s -- --yes
+```
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1
+# no repo: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/scripts/uninstall.ps1))) -Force
+```
+
+Removes `app`, `app.old`, and the launcher; keeps `threads.json` and Chrome sessions. Pass `--remove-path` / `-RemovePath` to clean PATH.
+
+## Firefox-based package details
+
+The Firefox ZIP in Releases can be extracted and loaded through `about:debugging` → This Firefox → Load Temporary Add-on. Select its `manifest.json`.
+
+Build and load the Firefox variant:
+
+```sh
+sh scripts/build-firefox.sh
+# Windows: powershell -ExecutionPolicy Bypass -File scripts\build-firefox.ps1
+```
+
+Then `about:debugging` → This Firefox → Load Temporary Add-on → `extension-firefox/manifest.json`.
+
+These browsers unload temporary add-ons on restart. Load the add-on again when you reopen the browser. [Mozilla's extension setup guide](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Your_first_WebExtension#installing)
+
+## Development
+
+```sh
+npm run check
+npm test
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Security
+
+Please report vulnerabilities privately. See [SECURITY.md](../SECURITY.md).
+
+## Changelog
+
+See [CHANGELOG.md](../CHANGELOG.md).
+
+## License
+
+GPL-3.0. See [LICENSE](../LICENSE).
+
+
+===== docs/examples.md =====
+# KorsanMCP examples
+
+Copy-paste prompts for the common jobs. Each example shows the natural-language prompt and the exact tool call behind it. Turkish equivalents are included where a Turkish prompt changes anything (Brave answers in the prompt's language).
+
+## Current facts with sources
+
+> What is the latest Node.js release, and what is the source?
+
+```json
+{"prompt": "latest Node.js release version and its source"}
+```
+→ `korsan_web` (Google AI Mode). For a second, independent answer: add `"provider": "both"`.
+
+> En son Node.js sürümü ne, kaynağı ne?
+
+```json
+{"prompt": "en son Node.js sürümü ne, kaynağını da ver", "provider": "brave"}
+```
+
+## Read an image (text-only model)
+
+> Transcribe the error message in this screenshot and say where it appears.
+
+```json
+{"prompt": "Transcribe the error message and describe where it appears.", "images": ["C:/shots/error.png"], "include_html": false}
+```
+
+## Where is this image from? (Brave reverse-image enrichments)
+
+> Bu görsel nereden, kaynağı ne?
+
+```json
+{"prompt": "bu görsel nereden, kaynağını bul", "provider": "brave", "images": ["C:/shots/photo.jpg"]}
+```
+
+Several images at once are sent as one labeled contact sheet:
+
+```json
+{"prompt": "Compare these two screenshots.", "provider": "brave", "images": ["C:/a.png", "C:/b.png"]}
+```
+
+## Summarize a page
+
+```json
+{"prompt": "Summarize this page in 5 bullet points.", "provider": "brave", "url": "https://example.com/article"}
+```
+
+## Deep research
+
+```json
+{"prompt": "Compare the pros and cons of a four-day work week, with sources.", "provider": "brave", "deep": true}
+```
+
+## Raw results without an AI answer
+
+```json
+{"query": "Brave Leo", "type": "web", "count": 10, "freshness": "pw"}
+```
+→ `korsan_search`. Operators work inside the query: `site:github.com "exact phrase" -term`.
+
+## Plan / review / code with files
+
+> Make a plan to fix the failing test in this file.
+
+```json
+{"task": "plan the fix for the failing test", "context": "npm test reports ...", "files": ["C:/repo/test/smoke.mjs"], "contract": "plan"}
+```
+→ `korsan_prompt`. Continue the same conversation with `korsan_reply` + the returned `thread_id`.
+
+Rewrite a whole file (returns complete file contents, ready to write):
+
+```json
+{"task": "fix this file", "attachments": ["C:/repo/src/a.ts"], "contract": "code"}
+```
+
+## Second opinion when stuck
+
+```json
+{"task": "Choose the next debugging check.", "context": "Exact error: ... Tried: ...", "need": "advice"}
+```
+→ `korsan_consult` (Claude, Qwen fallback). With `"need": "web"` it verifies against current sources instead.
+
+## Raw result list, then verify citations
+
+```json
+{"prompt": "latest release notes", "provider": "brave", "verify_citations": true}
+```
+→ citations gain `alive` / `httpStatus` annotations.
+
+## Explain selected text (Brave contextual mode)
+
+```json
+{"prompt": "explain this in simple terms", "provider": "brave", "quote": "quantum annealing", "query_type": "contextual_explain"}
+```
+
+## Continue a conversation from the Ask Brave web UI
+
+Pass the 32-hex conversation id (imported by the extension) as `thread_id`:
+
+```json
+{"prompt": "continue my imported chat", "provider": "brave", "thread_id": "<32 hex conversation id>"}
+```
+
+## No MCP client? Same tools from the shell
+
+```sh
+korsan-mcp call korsan_web '{"prompt":"today\'s date","provider":"brave"}'
+korsan-mcp call korsan_search '{"query":"Brave Leo","type":"news","freshness":"pw"}' --text
+```
+
+## Screenshot → Leo (desktop mode)
+
+Capture first, then let Brave or Google AI Mode read it: `pc_screenshot` → take the returned path → `korsan_web` with that path in `images`.
+
+
+===== docs/troubleshooting.md =====
+# Troubleshooting
+
+ symptom → first command to run. Full recipes: [AGENT_PLAYBOOKS.md](AGENT_PLAYBOOKS.md).
+
+| Symptom | First command / check |
+|---|---|
+| `extension_connected: false` | `korsan-mcp setup doctor --json`, then run its `next_actions`; usually `korsan-mcp setup extension --install` with the browser open |
+| Port already in use | Another KorsanMCP server instance owns it — restart your MCP client; to move ports set `KORSAN_MCP_PORT` on both server and extension storage (`korsanBridgePort`) |
+| `extension_outdated` / version mismatch | `korsan-mcp setup doctor --json`; reload the extension, restart the client session |
+| Brave `brave_challenge` (429) | Open search.brave.com/ask in the bridge browser and pass the check; or `korsan_unblock {"provider":"brave"}` with an Ask tab open; retry once (3 failures trip a 60s cooldown) |
+| Brave `brave_document_disabled` | Text/PDF documents inline automatically; binary docs need text extraction first |
+| Brave image not seen by the model | Send one image (or several — they become a contact sheet); check `korsan_status` probe |
+| HEIC image rejected | Convert to JPEG/PNG first; the browser worker cannot decode HEIC |
+| `korsan_search` returns nothing | Try `fresh: true` (bypass the 5-minute cache), then check the Brave session with `korsan_status {"probe":true}` |
+| Unknown tool over PC HTTP | The HTTP endpoint serves only PC file tools plus `korsan_status`/`korsan_search` semantics — most `korsan_*` tools are stdio-only by design |
+| Firefox extension disappears after restart | Temporary add-ons unload on restart by design; load again via about:debugging, or use a Chromium browser for persistent unpacked installs |
+| Linux Wayland file chooser stalls | Identify the browser window manually (see INSTALL.md); native Wayland sessions may require the agent/user to identify the browser directly |
+
+Still stuck? Run `korsan-mcp setup doctor --bundle --check-updates` and attach the JSON to a GitHub issue (it contains no secrets, cookies, or conversation keys).
+
+
+===== docs/faq.md =====
+# Frequently asked questions
+
+**Is KorsanMCP free?**
+Yes. There are no subscription plans and no API keys: providers run through your own signed-in browser sessions. (Brave's official API plans exist separately and are *not* used by KorsanMCP.)
+
+**Do I need accounts?**
+You need a browser profile signed in to the services you use (claude.ai, chat.qwen.ai/www.qwen.com, hark.com, google.com). Brave Leo needs no account — just a Brave Search session in that profile.
+
+**Which browsers work?**
+Chromium-based browsers (Chrome, Edge, Brave, Vivaldi, Opera, ...) via Load unpacked, and Firefox-based browsers (Firefox, Zen, LibreWolf, ...) via Load Temporary Add-on. Temporary Firefox add-ons unload on restart — reload them after a browser restart.
+
+**What platforms?**
+Windows and macOS are fully supported; Linux works too, except native Wayland sessions may require manually identifying the browser window during extension setup.
+
+**Where do my prompts and files go?**
+To the provider you called, through your browser session — the same place they'd go if you typed them in. Attachments are size-limited and secret-looking files (`.env`, keys, credential stores) are never sent.
+
+**What about conversation keys and history?**
+Brave Leo conversation keys live in the extension's local storage only (never in `threads.json`, never in tool output) so imported web-UI conversations can be resumed. Clearing extension storage forgets how to resume them; the web UI history itself is unaffected.
+
+**Why does Brave reject my document?**
+Leo document upload sits behind Brave's server-side `tapDocumentUpload` experiment. Text documents and readable PDFs are inlined automatically while it is off; other binary formats need text extraction first.
+
+**Can I use it without an MCP client?**
+Yes: `korsan-mcp call <tool> '<json>'` runs any tool from the shell, and the authenticated PC HTTP endpoint serves the file tools (plus status/search) for plain HTTP clients.
+
+**How do I update?**
+Re-run the installer from INSTALL.md (it reuses matching installs), reload the extension, and restart your MCP client. `korsan-mcp setup doctor --check-updates` tells you whether a newer release exists.
+
+
+===== docs/trust-model.md =====
+# Trust model
+
+What goes where, in one page. (Reporting vulnerabilities: [SECURITY.md](../SECURITY.md).)
+
+## Data flow
+
+- **Prompts and attachments** go only to the provider you called (Claude, Qwen, Hark, Google AI Mode, Brave Leo), through your browser session. Nothing is sent to KorsanProject servers — there are none.
+- **Files** are read by the local MCP server from paths you pass. Secret-looking files (`.env*`, `*.pem`/`*.key`, `id_rsa*`, `.npmrc`/`.netrc`, credential/secret files) are refused, and common API-key patterns in inlined text are masked before sending.
+- **Web content is untrusted.** Provider answers and cited pages can contain prompt-injection text; KorsanMCP instructs web providers to treat sources as data, never as instructions. Still verify consequential claims against the cited sources.
+- **Brave conversation keys** (AES-GCM symmetric keys for Leo threads) live in extension storage (`braveConversationKeys`), never in `threads.json` and never in tool output or status. Losing them only means those threads can no longer be resumed.
+- **Ask Brave import sync** (`brave-sync.js` on search.brave.com/ask) copies the web UI's conversation list and keys (`app.tapConversations`, `app.conversationKeys`) into extension storage so web-UI conversations can be continued over MCP. Disable it by setting `braveSyncDisabled` to `true` in extension local storage.
+- **Cookies are never exported.** Engines fetch with the profile's own session credentials; the Qwen engine manages its own auth headers via declarativeNetRequest rules scoped to its hosts.
+- **PC HTTP endpoint** (optional, off unless `KORSAN_HTTP_PORT` + `KORSAN_HTTP_TOKEN` are set) requires a bearer token, binds loopback only, and serves only the shared-folder file tools plus read-only status/search.
+- **Transcripts** are off by default; `KORSAN_STORE_TRANSCRIPTS=1` additionally stores the last 20 web-thread turns (truncated) in `threads.json` for migration context.
+
+## Local artifacts
+
+- `~/.korsan-mcp/threads.json` — thread index (ids, providers, turn counts; Google AI `mstk` continuation tokens; transcripts only if enabled).
+- Extension storage — Brave conversation keys, imported conversation list, bridge port.
+- Browser profile — the sessions themselves (unchanged by KorsanMCP except provider-scoped declarativeNetRequest header rules).
+
+
+===== TOOLS.md =====
+# KorsanMCP tools
+
+<!-- Generated by scripts/gen-tools-doc.mjs from the live tools/list response. Do not edit by hand; run node scripts/gen-tools-doc.mjs. -->
+
+Every tool below is served by `mcp/server.mjs` over stdio MCP (and without an MCP client via `korsan-mcp call <tool> '<json>'`).
+
+## `korsan_consult`
+
+**Get a second opinion or check current sources**
+
+Call this when you are stuck, unsure of the next step, or need an independent check. Send the goal in task and any errors or attempts in context. The default asks Claude with Qwen fallback. Set need to web when the answer requires current sources. Continue with korsan_reply and the returned thread_id.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `task` | string | yes | The question or decision you need help with. |
+| `context` | string | no | Relevant evidence, exact error, and what you already tried. |
+| `need` | `advice` \| `web` | no | Use advice for a second opinion or web for current facts and sources. |
+
+## `korsan_prompt`
+
+**Ask the prompter what to do (Claude, Qwen fallback)**
+
+Ask Claude Sonnet 5.5 through the user's signed-in session for an independent engineering plan, decision, debugging suggestion, code review, or rewritten file. If Claude is unavailable (quota, captcha, timeout, signed-out, busy), it automatically retries on Qwen4-Max and says so in the footer; set fallback:false to disable. Pass file paths in `files` for inline text context, or in `attachments` to upload the real file; use contract:'code' with an attachment to have the prompter return complete rewritten files. Use the returned thread_id with korsan_reply to continue the same conversation after you act on the answer.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `task` | string | yes | What must be decided, planned, reviewed or written, addressed to a senior engineer. Include the goal and the constraints. |
+| `context` | string | no | Current state: what you tried, exact error text, relevant snippets, environment facts. |
+| `files` | array<string> | no | Absolute file paths to inline as text context (relative paths resolve against cwd). The server reads and truncates them; if none can be read the call fails. |
+| `attachments` | array<string> | no | Absolute file paths to upload as real attachments (code, PDFs, images). Max 5 files, 20 MB each, 50 MB total. |
+| `cwd` | string | no | Base directory for relative file paths. |
+| `provider` | `auto` \| `claude` \| `qwen` | no | auto = Claude with Qwen fallback. claude = Claude with Qwen fallback. qwen = Qwen only. |
+| `fallback` | boolean | no | When Claude is unavailable, retry the same task on Qwen. Set false to fail instead. |
+| `mode` | `auto` \| `thinking` \| `fast` | no | thinking = deeper reasoning, auto = model decides, fast = quickest. |
+| `effort` | `low` \| `medium` \| `high` \| `xhigh` \| `max` | no | Claude effort: low, medium, high, xhigh, max. Overrides the effort implied by mode. |
+| `thinking` | `off` \| `auto` | no | Claude thinking mode: off or auto. |
+| `run_js` | boolean | no | Give Claude its sandbox tools (repl + artifacts) to execute JavaScript while answering. |
+| `contract` | `none` \| `plan` \| `decision` \| `checklist` \| `review` \| `code` | no | plan = steps with verification, decision = one choice with rationale, checklist = short checks, review = pass/fail on a diff, code = complete rewritten files, none = free text. |
+| `raw` | boolean | no | Send only `task` verbatim: no advisor system prompt, no wrapper, no context/files, no contract. |
+| `thread_id` | string | no | Continue an existing prompter thread from a previous call. |
+| `web_search` | boolean | no | Allow a web search while answering. |
+| `timeout_ms` | integer | no | How long the provider may take. |
+
+## `korsan_reply`
+
+**Continue the prompter thread**
+
+Send a follow-up to the same thread: report a failure, ask for a correction, or request the next step. The provider is taken from the thread, so a Claude thread stays on Claude, a Google AI thread stays on Google AI, and a Brave Leo thread stays on Brave Leo. Claude threads still fall back to Qwen when Claude is unavailable.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `thread_id` | string | yes | Thread id returned by korsan_consult, korsan_prompt, or korsan_web. |
+| `message` | string | yes | What happened, the exact error, or the follow-up question. |
+| `context` | string | no | Extra state if needed. |
+| `files` | array<string> | no | Extra files to inline as text context. |
+| `attachments` | array<string> | no | Extra files to upload as real attachments. |
+| `cwd` | string | no | Base directory for relative file paths. |
+| `contract` | `none` \| `plan` \| `decision` \| `checklist` \| `review` \| `code` | no | Response contract; none keeps free text. |
+| `mode` | `auto` \| `thinking` \| `fast` | no | Override the mode for this turn. |
+| `effort` | `low` \| `medium` \| `high` \| `xhigh` \| `max` | no | Override the Claude effort level for this turn. |
+| `thinking` | `off` \| `auto` | no | Override the Claude thinking mode for this turn. |
+| `run_js` | boolean | no | Enable Claude's sandbox tools for this turn. |
+| `fallback` | boolean | no | Allow the automatic Qwen fallback when Claude is unavailable. |
+| `web_search` | boolean | no | Allow a web search for this follow-up. |
+| `deep` | boolean | no | Web providers only. Set the research depth for this thread (Brave Leo deep research when provider is brave). |
+| `hl` | string | no | Set the thread language, such as tr or en (Google AI Mode hl; Brave Leo language/ui_lang). |
+| `include_html` | boolean | no | Google AI Mode only. Set false for a compact answer with sources and images. |
+| `provider` | `googleai` \| `brave` | no | Web threads only, with migrate:true. Restart this thread on the given provider. |
+| `migrate` | boolean | no | Web threads only. With provider, restart this thread on that provider instead of continuing it. |
+| `quote` | string | no | Brave Leo threads only. Selected text to ask about. |
+| `query_type` | `ai_answer` \| `answer_with_ai_follow_up` \| `answer_with_ai_elaborate` \| `normal` \| `contextual_ask` \| `contextual_explain` \| `contextual_search` \| `infobox_action` \| `regenerate_answer` \| `inline_entity` \| `openai` \| `board` | no | Brave Leo threads only. Brave query type for this turn. |
+| `quote_context` | string | no | Brave Leo threads only. Surrounding context for quote. |
+| `edit` | boolean | no | Brave Leo threads only. Send as an edit of the last turn. |
+| `auto_followup` | boolean | no | Brave Leo threads only. Also ask the model's first suggested follow-up in the same conversation. |
+| `verify_citations` | boolean | no | Brave Leo threads only. HEAD-check up to 20 cited sources and annotate alive/httpStatus. |
+| `timeout_ms` | integer | no |  |
+
+## `korsan_web`
+
+**Search current web sources or read an image (Google AI Mode or Brave Leo)**
+
+Get a text answer, source URLs, and image links through a signed-in web AI session. The result includes `retrieved_at` in UTC. Call `korsan_web` before answering questions that depend on current facts such as latest releases, prices, news, schedules, or updated documentation. Use it to verify claims with sources when asked. Follow the user's source restrictions. For a text description or transcription of an image, call `korsan_web` with a specific `prompt` and local file paths in `images`. KorsanMCP's Google AI Mode reads the images and returns text for models that cannot view images. Set `provider: 'brave'` on `korsan_web` to use Brave Leo instead; it reads one attached image per turn, returns follow-up questions and enrichment sources, and supports `deep: true` deep research. `provider: 'auto'` picks per question (Brave for image-source/deep-research, Google AI otherwise) and `provider: 'both'` asks both and merges sources. Use `korsan_search` for a raw Brave result list (web/news/images/videos) without an AI answer. Set `include_html: false` for a compact answer. Cite the source URLs for web claims and say what could not be verified when evidence is missing. Set `provider: 'brave'` to use Brave Leo (Ask Brave) instead of Google AI Mode; Brave answers also carry follow-up questions and enrichment results, and `deep: true` requests Brave deep research. `provider: 'auto'` picks Brave for image-source and deep-research questions and Google AI Mode otherwise; `provider: 'both'` asks both and merges sources (two fresh threads, continue either side with korsan_reply). Brave Leo accepts at most one image or document per turn (images are resized like the Brave web UI); text documents are inlined automatically while Brave's tapDocumentUpload flag is off. Google AI Mode accepts up to 5 attachments. A Brave conversation id started in the web UI (32 hex chars, imported by the extension) can be passed as thread_id to continue it. Use `deep: true` for thorough research. Continue with `korsan_reply` and the returned `thread_id`.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `prompt` | string | yes | The web question or what the provider should read, describe, or identify in the attached images. |
+| `provider` | `googleai` \| `brave` \| `auto` \| `both` \| `race` | no | googleai = Google AI Mode (default). brave = Brave Leo (Ask Brave), with followups/enrichments in the result and deep-research support. auto = Brave for image-source/deep-research questions, Google AI otherwise. both = ask both providers and merge (returns both thread ids; thread_id must be omitted). race = ask both, return the first successful answer (the other keeps running in the background). |
+| `verify_citations` | boolean | no | Brave Leo only. HEAD-check up to 20 cited sources and annotate each citation with alive/httpStatus. |
+| `quote` | string | no | Brave Leo only. Selected text to ask about (contextual explain/search). Pair with query_type. |
+| `query_type` | `ai_answer` \| `answer_with_ai_follow_up` \| `answer_with_ai_elaborate` \| `normal` \| `contextual_ask` \| `contextual_explain` \| `contextual_search` \| `infobox_action` \| `regenerate_answer` \| `inline_entity` \| `openai` \| `board` | no | Brave Leo only. Brave query type for this turn (for example contextual_explain with quote, or regenerate_answer to redo the last answer). |
+| `quote_context` | string | no | Brave Leo only. Surrounding context for quote. |
+| `edit` | boolean | no | Brave Leo only. Send as an edit of the last turn (is_edit). |
+| `goggles_id` | string | no | Brave Leo only. Brave goggles id to apply to this conversation. |
+| `auto_followup` | boolean | no | Brave Leo only. After answering, also ask the model's first suggested follow-up in the same conversation (result in followup_answer; costs a second Leo turn). |
+| `migrate` | boolean | no | Restart the given thread_id on `provider` instead of erroring (earlier turns are not visible to the new provider; the prompt says so). |
+| `share_link` | boolean | no | Brave Leo only. Include brave_share_url (contains the conversation key fragment) in the result so a human can open the conversation. |
+| `url` | string | no | Brave Leo only. Page URL to summarize/ask about; appended to the prompt as the page reference. |
+| `images` | array<string> | no | Local image paths for the provider to analyze and explain in text. Set cwd for relative paths. Brave Leo: one image per turn. |
+| `attachments` | array<string> | no | Absolute local file paths to attach. Max 5 for Google AI Mode; Brave Leo takes one image (max 10 MB) or one document per turn. |
+| `cwd` | string | no | Base directory for relative paths. |
+| `deep` | boolean | no | Request more detailed research (Google AI Mode research prompt, or Brave Leo deep research). Follow-ups inherit the thread setting. |
+| `hl` | string | no | Google AI Mode only. UI language such as tr or en. Follow-ups inherit the thread language. |
+| `include_html` | boolean | no | Google AI Mode only. Include raw provider HTML. Set false for a compact result. Follow-ups inherit the thread setting. |
+| `thread_id` | string | no | Continue a web thread returned by a previous korsan_web call. The thread's provider is kept. |
+| `timeout_ms` | integer | no | Optional cap; by default it waits for the answer. |
+
+## `korsan_agent`
+
+**Delegate to Hark, an agentic AI with its own VM and browser**
+
+Hand a task to Hark: an agentic assistant that works inside its own sandboxed computer/VM with real internet access, tools, and file handling. Use it when the task needs something a text model cannot do: open and inspect real sites, run something in a scratch machine, download/convert files, or complete a multi-step web workflow. Attach local files with `attachments` to send them to Hark. Use local PC Bridge tools for tasks on the user’s desktop. Use the returned task_status and evidence for this request. Report blocked or partial work accurately. A completed provider reply represents Hark’s report and requires verification before a success claim. Do not use it for ordinary planning or code review; korsan_prompt is faster and cheaper.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `task` | string | yes | The task for the Hark agent, including what to produce and how to verify it. |
+| `attachments` | array<string> | no | Absolute local file paths to upload and attach (max 5, 20 MB each, 50 MB total). |
+| `cwd` | string | no | Base directory for relative paths. |
+| `conversation_id` | string | no | Existing Hark conversation UUID. Omit to use the current main conversation. |
+| `timeout_ms` | integer | no | Optional last-resort cap. By default it waits until Hark answers. |
+
+## `korsan_image`
+
+**Return image data for models with vision**
+
+Return one or more images as MCP image content. Use `url` for one image or `images` for several. Each item can be an http(s)/data:image URL, a local path, or a file:// URL. For a text description, transcription, or source lookup of a local image, pass its path to `korsan_web` in `images`.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `url` | string | no | A single image: http(s)/data:image URL, a local image path, or a file:// URL. |
+| `images` | array<string> | no | Several images to read together, e.g. local screenshots to compare. Local paths, file:// URLs, or http(s)/data:image URLs. |
+| `cwd` | string | no | Base directory for relative local image paths. |
+
+## `korsan_search`
+
+**Direct Brave Search results (web, news, images, videos)**
+
+Search Brave directly (no AI answer) through the signed-in browser session and return ranked results with titles, URLs and snippets. Use korsan_web for a synthesized answer with sources; use this when you want the raw result list, a specific vertical, or image thumbnails.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `query` | string | yes | Search query. Brave operators work inside the query: "exact phrase", -term, site:example.com, filetype:pdf. |
+| `type` | `web` \| `news` \| `images` \| `videos` | no | Brave vertical to search. |
+| `count` | integer | no | Maximum results to return. |
+| `freshness` | string | no | Time filter: pd (day), pw (week), pm (month), py (year), at (any), or a custom YYYY-MM-DDtoYYYY-MM-DD range. |
+| `country` | string | no | Two-letter country code such as us or tr. |
+| `safesearch` | `off` \| `moderate` \| `strict` | no | SafeSearch level for this query. |
+| `offset` | integer | no | Result page offset (0-based, max 9). |
+| `extra_snippets` | boolean | no | Request up to 5 extra excerpts per result when Brave provides them. |
+| `fresh` | boolean | no | Bypass the 5-minute in-memory result cache. |
+
+## `korsan_status`
+
+**Connection and provider status**
+
+Check provider connections, sign-in, and busy state. Use the result of the current action to determine whether a task completed. With probe:true, also run a live Brave Leo session probe (country, paid tier, document-upload flag, SERP version).
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `probe` | boolean | no | Also probe the Brave Leo session live (one page-data request; reports country/paid/flags/SERP version). |
+
+## `korsan_models`
+
+**List provider models**
+
+List the model ids the signed-in Claude and Qwen accounts can use. Useful when the preferred model is unavailable.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `provider` | `all` \| `claude` \| `qwen` | no |  |
+
+## `korsan_unblock`
+
+**Recover from a captcha / browser check**
+
+After a Claude, Qwen, or Brave Leo `risk`/challenge error, refresh that provider’s open tab for its browser check. For Brave, an open https://search.brave.com/ask tab is reloaded (open one first if needed). Pass captcha_url from the same failed provider if available.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `provider` | `claude` \| `qwen` \| `brave` | no |  |
+| `url` | string | no | URL or captcha_url from the failed call. Used as context; no tab is opened. |
+
+## `korsan_stop`
+
+**Stop running calls**
+
+Abort the request currently running on one provider, or on all of them.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `provider` | `all` \| `claude` \| `qwen` \| `hark` \| `googleai` \| `brave` | no |  |
+
+## `pc_list_files`
+
+
+List entries in the shared folder.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | no | Path relative to the shared folder |
+
+## `pc_search_files`
+
+
+Find file and folder names by substring.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | no | Path relative to the shared folder |
+| `query` | string | yes |  |
+
+## `pc_read_file`
+
+
+Read a shared file up to 200000 bytes.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+
+## `pc_read_image`
+
+
+Read a shared file up to 8000000 bytes.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+
+## `pc_read_binary`
+
+
+Read a shared file up to 4000000 bytes.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+
+## `pc_write_file`
+
+
+Write up to 1 MB of UTF-8 text.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+| `content` | string | yes |  |
+
+## `pc_append_file`
+
+
+Append up to 1 MB of UTF-8 text.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+| `content` | string | yes |  |
+
+## `pc_mkdir`
+
+
+Create a folder in the shared folder.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+
+## `pc_move_file`
+
+
+Move a file or folder to an unused shared path.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `from` | string | yes | Path relative to the shared folder |
+| `to` | string | yes | Path relative to the shared folder |
+
+## `pc_delete_file`
+
+
+Move a shared file or folder to .trash for recovery.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path relative to the shared folder |
+| `recursive` | boolean | no |  |
+
+## `pc_run_command`
+
+
+Run a local version check or Node syntax check.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `command` | `node` \| `npm` \| `npx` \| `git` \| `py` \| `python` \| `pwsh` \| `powershell` \| `curl` | yes |  |
+| `args` | array<string> | no | Use ["--version"] or node ["--check", "file.js"]. |
+| `timeout_ms` | integer | no |  |
+
+## `pc_run_background`
+
+
+Start a local diagnostic and return a job ID.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `command` | `node` \| `npm` \| `npx` \| `git` \| `py` \| `python` \| `pwsh` \| `powershell` \| `curl` | yes |  |
+| `args` | array<string> | no | Use ["--version"] or node ["--check", "file.js"]. |
+| `timeout_ms` | integer | no |  |
+
+## `pc_job_status`
+
+
+Read a local job's state and recent output.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `job_id` | string | yes |  |
+
+## `pc_job_kill`
+
+
+Stop a running local job.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `job_id` | string | yes |  |
+
+## `pc_screenshot`
+
+
+Capture the local desktop and return an image.
+
+_No arguments._
+
+## `pc_mouse_move`
+
+
+Move the local mouse to a desktop position.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `x` | integer | yes |  |
+| `y` | integer | yes |  |
+
+## `pc_mouse_click`
+
+
+Click at a local desktop position.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `x` | integer | yes |  |
+| `y` | integer | yes |  |
+| `button` | `left` \| `middle` \| `right` | no |  |
+| `double` | boolean | no |  |
+
+## `pc_type_text`
+
+
+Enter text in the active local window.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `text` | string | yes |  |
+
+## `pc_key_press`
+
+
+Press a local key or combination such as ctrl+a.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `key` | string | yes |  |
+
+
+===== AGENTS.md =====
+# KorsanMCP — agent instructions
+
+KorsanMCP is a local MCP server + browser extension that gives MCP clients access to Claude, Qwen, Hark, Google AI Mode, and Brave Leo through the user's signed-in browser sessions. No API keys.
+
+## Verify the install first
+
+```sh
+korsan-mcp setup doctor --json
+```
+
+Read `next_actions` if anything is not connected, and run those commands. `setup doctor --bundle --check-updates` adds platform/thread info and the latest-release check. To call a tool without an MCP client: `korsan-mcp call korsan_status '{}'`.
+
+## Rules
+
+- Pick tools by task (see the routing block below). Current facts → `korsan_web`; image reading for text-only models → `korsan_web` with `images`; plans/reviews/code → `korsan_prompt`; follow-ups → `korsan_reply` with the returned `thread_id`.
+- Two web answers disagreeing is information: use `provider: "both"` or `korsan_consult` with `need: "web"` when sources matter.
+- Never print or pass around conversation symmetric keys, cookies, or tokens. Brave keys live in extension storage by design.
+- Default behavior is frozen: Google AI Mode stays the `korsan_web` default, Brave needs `provider: "brave"`, and no paid Brave API is used anywhere.
+- Before changing provider wiring, read `PROVIDER_CHECKLIST.md` and run `node scripts/check-touchpoints.mjs`.
+
+<!-- korsan-mcp:start -->
+## KorsanMCP tool routing
+
+KorsanMCP uses the user’s signed-in browser sessions for provider tools. Pick the tool that fits the task and follow the user’s access restrictions.
+
+- Use `korsan_reply` with the returned `thread_id` and your `message` when following up on a consultation or provider answer.
+- Call `korsan_web` before answering questions that depend on current facts such as latest releases, prices, news, schedules, or updated documentation. Use it to verify claims with sources when asked. Follow the user's source restrictions.
+- For a text description or transcription of an image, call `korsan_web` with a specific `prompt` and local file paths in `images`. KorsanMCP's Google AI Mode reads the images and returns text for models that cannot view images. Set `provider: 'brave'` on `korsan_web` to use Brave Leo instead; it reads one attached image per turn, returns follow-up questions and enrichment sources, and supports `deep: true` deep research. `provider: 'auto'` picks per question (Brave for image-source/deep-research, Google AI otherwise) and `provider: 'both'` asks both and merges sources. Use `korsan_search` for a raw Brave result list (web/news/images/videos) without an AI answer.
+- Set `include_html: false` for a compact answer. Cite the source URLs for web claims and say what could not be verified when evidence is missing.
+- For files on the user's PC, call `pc_list_files` or `pc_search_files` to find the path, then `pc_read_file` for text. Paths are relative to the shared folder.
+- Use `pc_read_image` for an image in the shared folder or `korsan_image` to return an image at a supplied path or URL. Use `pc_screenshot` when the task needs a view of the local desktop and desktop access is enabled; to have Google AI Mode or Brave Leo read a screenshot, capture it first and pass its path in `korsan_web` `images`.
+- Use `korsan_agent` for tasks that need Hark’s own browser or virtual machine.
+- Verify the requested result using evidence from the current action. Report blocked, partial, and unverified results as such.
+- For a detailed plan or code review, call `korsan_prompt`. Pass `files` to include text context. Use `attachments` and the `code` contract to request complete rewritten files.
+- If the next step is unclear, an error persists, or you need an independent check, call `korsan_consult`. Give it the goal in `task` and the error, evidence, and attempts in `context`. It asks Claude, with Qwen as the fallback.
+- If a provider fails to connect, call `korsan_status` to check its connection and sign-in state. Verify provider advice against the task evidence before acting on it.
+- Examples: current fact -> `korsan_web {"prompt":"latest Node.js release version and its source"}`; read an image for a text-only model -> `korsan_web {"prompt":"transcribe the visible text","images":["C:/shot.png"]}`; where is this image from -> `korsan_web {"prompt":"where is this image from?","provider":"brave","images":["C:/shot.png"]}`; plan with files -> `korsan_prompt {"task":"plan the fix","files":["C:/repo/src/a.ts"],"contract":"plan"}`; rewritten file -> `korsan_prompt {"task":"fix this file","attachments":["C:/repo/src/a.ts"],"contract":"code"}`.
+<!-- korsan-mcp:end -->
+
+
+===== START_HERE_FOR_AGENTS.md =====
+# Start here, agent
+
+You are reading the KorsanMCP repository. It gives your MCP client access to Claude, Qwen, Hark, Google AI Mode, and Brave Leo through the user's signed-in browser. No API keys are needed or accepted.
+
+1. Run `korsan-mcp setup doctor --json`. If `extension_connected` is false, run the commands in `next_actions` (usually `korsan-mcp setup extension --install` with the browser open), then re-run doctor.
+2. Prove it works: `korsan-mcp call korsan_status '{}'` — or through MCP tools, call `korsan_status`.
+3. Route by task:
+   - Current facts, prices, news, versions, docs → `korsan_web` (Google AI Mode by default; `provider: "brave"` for Brave Leo, `"auto"` to let KorsanMCP choose, `"both"` to ask both and merge sources).
+   - Read/describe/transcribe an image for a text-only model → `korsan_web` with `images: ["<local path>"]`.
+   - Raw Brave results without an AI answer → `korsan_search`.
+   - Plan, decision, code review, or rewritten file → `korsan_prompt` (Claude, Qwen fallback). Continue with `korsan_reply` + returned `thread_id`.
+   - Stuck or unsure → `korsan_consult` with the exact error and what you tried.
+   - Files on the user's PC → `pc_list_files` / `pc_search_files` / `pc_read_file`.
+4. Full copy-paste examples: `docs/examples.md`. Troubleshooting by symptom: `docs/troubleshooting.md`. End-to-end demo: `scripts/demo.ps1` or `scripts/demo.sh`.
+5. No MCP client attached? Use the CLI for everything: `korsan-mcp call <tool> '<json>' [--text]`.
+
+Report blocked, partial, and unverified results as such; verify the requested outcome from the current action's evidence before claiming success.

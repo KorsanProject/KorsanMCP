@@ -23,6 +23,7 @@ export const CLIENT_INSTRUCTIONS = [
     "For a detailed plan or code review, call `korsan_prompt`. Pass `files` to include text context. Use `attachments` and the `code` contract to request complete rewritten files.",
     "If the next step is unclear, an error persists, or you need an independent check, call `korsan_consult`. Give it the goal in `task` and the error, evidence, and attempts in `context`. It asks Claude, with Qwen as the fallback.",
     "If a provider fails to connect, call `korsan_status` to check its connection and sign-in state. Verify provider advice against the task evidence before acting on it.",
+    "Examples: current fact -> `korsan_web {\"prompt\":\"latest Node.js release version and its source\"}`; read an image for a text-only model -> `korsan_web {\"prompt\":\"transcribe the visible text\",\"images\":[\"C:/shot.png\"]}`; where is this image from -> `korsan_web {\"prompt\":\"where is this image from?\",\"provider\":\"brave\",\"images\":[\"C:/shot.png\"]}`; plan with files -> `korsan_prompt {\"task\":\"plan the fix\",\"files\":[\"C:/repo/src/a.ts\"],\"contract\":\"plan\"}`; rewritten file -> `korsan_prompt {\"task\":\"fix this file\",\"attachments\":[\"C:/repo/src/a.ts\"],\"contract\":\"code\"}`.",
   ].map(rule => "- " + rule),
 ].join("\n");
 

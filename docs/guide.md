@@ -10,6 +10,20 @@
 - **Google AI Mode** — current, sourced answers plus image work.
 - **Brave Leo (Ask Brave)** — sourced answers with follow-ups, one image per turn, and deep research.
 
+> **TL;DR** — Install below, keep the browser open, and your MCP client gains `korsan_prompt` (Claude/Qwen plans & code), `korsan_web` (current answers with sources; Brave Leo via `provider: "brave"`), `korsan_search` (raw Brave results), `korsan_agent` (Hark tasks), plus PC file tools. No MCP client? Every tool also runs from the shell: `korsan-mcp call korsan_web '{"prompt":"…"}'`. Verify anytime with `korsan-mcp setup doctor --json`.
+
+| Your prompt is about… | Use |
+|---|---|
+| Latest version, price, news, docs — anything time-sensitive | `korsan_web` (add `provider: "brave"` for Leo, `"both"` to ask both) |
+| "What does this screenshot/image say / where is it from?" | `korsan_web` with `images` (Brave for source lookup) |
+| Raw ranked links, a specific vertical | `korsan_search` |
+| Plan, decision, review, or rewritten code | `korsan_prompt` (+ `files`/`attachments`, contracts) |
+| Stuck, unsure, need a second opinion | `korsan_consult` |
+| A multi-step task in its own browser/VM | `korsan_agent` |
+| Files on this PC | `pc_list_files` / `pc_search_files` / `pc_read_file` |
+
+More: [Examples](examples.md) · [Agent playbooks](AGENT_PLAYBOOKS.md) · [Troubleshooting](troubleshooting.md) · [FAQ](faq.md) · [Trust model](trust-model.md) · [Tools reference](../TOOLS.md)
+
 ## Requirements
 
 - Node 20+ (`node -v`)

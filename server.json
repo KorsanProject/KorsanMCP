@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.KorsanProject/korsan-mcp",
+  "title": "KorsanMCP",
+  "description": "Local MCP server and browser extension for Claude, Qwen, Hark, Google AI Mode, and Brave Leo through signed-in browser sessions. No API keys.",
+  "version": "2.10.0",
+  "websiteUrl": "https://github.com/KorsanProject/KorsanMCP",
+  "repository": {
+    "url": "https://github.com/KorsanProject/KorsanMCP",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/extension/icons/icon512.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "korsan-mcp",
+      "version": "2.10.0",
+      "transport": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "korsan-mcp"]
+      }
+    }
+  ]
+}

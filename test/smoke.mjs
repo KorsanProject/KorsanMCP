@@ -1540,6 +1540,21 @@ check("Brave rate-limit circuit breaker fast-fails after three failures", async 
   }
 });
 
+check("CLI call mode runs a tool without an MCP client", async () => {
+  const output = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(root, "mcp", "server.mjs"), "call", "korsan_status", "{}"], {
+      env: { ...process.env, KORSAN_MCP_PORT: String(PORT), KORSAN_MCP_HOME: home },
+    });
+    let text = "";
+    child.stdout.on("data", (chunk) => { text += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, text }));
+  });
+  assert.equal(output.code, 0, output.text);
+  const parsed = JSON.parse(output.text);
+  assert.ok(parsed.structuredContent.connected_providers.includes("brave"));
+});
+
 check("korsan_agent delegates to Hark and returns the conversation id", async () => {
   const result = await tool("korsan_agent", { task: "open the site and check the price", timeout_ms: 30000 });
   assert.match(result.content[0].text, /HARK DID THE BROWSER WORK/);

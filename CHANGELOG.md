@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-11
+
+### Added
+
+- Agent-facing, non-MCP assets: root `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` with generated routing blocks, `START_HERE_FOR_AGENTS.md`, a `skills/korsan-mcp/SKILL.md` agent skill, per-client rule files (Cursor, Copilot, Windsurf), `llms.txt` / `llms-full.txt`, and a `server.json` registry draft.
+- `korsan-mcp setup doctor` learned `--bundle` (platform/home/thread count), `--check-updates` (latest GitHub release), and machine-readable `next_actions` recovery commands in both JSON and human output.
+- `korsan-mcp setup instructions --write <client> [FILE]` installs the routing block into Claude Code/Codex/OpenCode/Cursor/Copilot/Windsurf/Gemini instruction files (marked and idempotent); `--list` shows targets.
+- `korsan-mcp call <tool> [json] [--text]` runs any tool from the shell without an MCP client.
+- Contributor tooling: `scripts/bump-version.mjs` (one-command version bumps + `--check`), `scripts/check-touchpoints.mjs` (provider registration completeness, in `npm run check`), `scripts/gen-tools-doc.mjs` (`TOOLS.md` generated from live `tools/list`, freshness enforced in `npm test`), `scripts/demo.mjs` (+ps1/sh wrappers) and `scripts/record-demo.*`.
+- Docs: examples cookbook (EN/TR prompts), agent playbooks, troubleshooting table, FAQ, trust model, golden evaluation questions, npm-publish preparation, PROVIDER_CHECKLIST, example stdio clients (Python/TypeScript/Go), sanitized example outputs, issue templates, `.env.example`, and VS Code tasks/launch configs. `npm run doctor|demo|inspector` scripts added; `TOOLS.md` and the touchpoint/bump checks run in CI.
+- Agent note: no breaking changes; tool defaults, transports, and the file-only PC HTTP surface are unchanged.
+
 ## [2.9.0] - 2026-12-11
 
 ### Added
@@ -179,6 +191,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.10.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.10.0
 [2.9.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.9.0
 [2.8.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.8.0
 [2.7.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.7.0

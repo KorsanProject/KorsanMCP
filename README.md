@@ -28,6 +28,20 @@ Use the JSON result. Stop when ready is true. Ask for the client only if select_
 
 Keep your signed-in browser open. Quick setup picks the Chromium or Firefox build for that window. If you already have KorsanMCP, `korsan-mcp setup extension --install` runs just the browser step.
 
+No MCP client handy? Every tool also runs from the shell: `korsan-mcp call korsan_web '{"prompt":"…","provider":"brave"}'`. Verify any install with `korsan-mcp setup doctor --json` — its `next_actions` field lists the exact recovery commands. Per-client setup commands: `korsan-mcp setup cursor --write`, `korsan-mcp setup codex --write`, `korsan-mcp setup opencode --write` (full list: `korsan-mcp setup --list`).
+
+```mermaid
+flowchart LR
+    C[MCP client / CLI] --> S[KorsanMCP server<br/>stdio MCP + shell call]
+    S -->|"loopback WebSocket :8790"| E[Browser extension]
+    E --> P1[Claude]
+    E --> P2[Qwen]
+    E --> P3[Hark]
+    E --> P4[Google AI Mode]
+    E --> P5[Brave Leo / Search]
+    S --> F[PC Bridge<br/>shared folder]
+```
+
 ## Try it
 
 > Use KorsanMCP to check the latest Node.js release and give me the source.

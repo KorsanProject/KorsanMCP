@@ -1,0 +1,18 @@
+# KorsanMCP
+
+> Local MCP server and browser extension that connects AI clients to Claude, Qwen, Hark, Google AI Mode, and Brave Leo through the user's signed-in browser sessions. No API keys, no tabs opened, no cookie export. The same tools can be called from the shell without an MCP client (`korsan-mcp call <tool> '<json>'`).
+
+KorsanMCP is a Node.js (>= 20) MCP server (`mcp/server.mjs`) plus a Chromium/Firefox MV3 extension (`extension/`). Tools: korsan_prompt (Claude with Qwen fallback; plans, reviews, code contracts), korsan_reply, korsan_consult (second opinion / web check), korsan_web (Google AI Mode by default; Brave Leo via provider "brave"/"auto"/"both"/"race"; images, deep research, citations), korsan_search (direct Brave results: web/news/images/videos), korsan_agent (Hark), korsan_image, korsan_status, korsan_models, korsan_unblock, korsan_stop, and pc_* file/command/desktop tools over an opt-in shared folder. Verify an install with `korsan-mcp setup doctor --json` and follow its `next_actions`.
+
+## Docs
+
+- [README](https://github.com/KorsanProject/KorsanMCP/blob/main/README.md): overview and one-prompt install for coding agents.
+- [Manual guide](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/guide.md): setup, tools, Brave Leo protocol diagram, limits.
+- [Examples](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/examples.md): copy-paste prompts per scenario.
+- [Agent playbooks](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/AGENT_PLAYBOOKS.md): recovery recipes by symptom.
+- [Troubleshooting](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/troubleshooting.md): symptom → first command table.
+- [Trust model](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/trust-model.md): where data goes, where keys live.
+- [FAQ](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/faq.md)
+- [Tools reference](https://github.com/KorsanProject/KorsanMCP/blob/main/TOOLS.md): generated argument tables for every tool.
+- [Turkish guide](https://github.com/KorsanProject/KorsanMCP/blob/main/docs/guide.tr.md)
+- [Full text](https://raw.githubusercontent.com/KorsanProject/KorsanMCP/main/llms-full.txt): README + guides + examples concatenated.

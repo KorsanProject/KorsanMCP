@@ -82,6 +82,21 @@ test("setup instructions prints the tool routing rules for client instruction fi
   assert.match(instructions, /pc_list_files.*pc_read_file/);
 });
 
+test("setup instructions --write installs an idempotent marked block", async (context) => {
+  context.mock.method(console, "log", () => {});
+  context.mock.method(console, "error", () => {});
+  const file = await configFile(context, "CLAUDE.md");
+  assert.equal(await runSetup(["instructions", "--write", "claude-code", file]), 0);
+  const first = await readFile(file, "utf8");
+  assert.match(first, /<!-- korsan-mcp:start -->/);
+  assert.match(first, /## KorsanMCP tool routing/);
+  assert.equal(await runSetup(["instructions", "--write", "claude-code", file]), 0);
+  const second = await readFile(file, "utf8");
+  assert.equal(second, first);
+  assert.equal(second.match(/korsan-mcp:start/g).length, 1);
+  assert.equal(await runSetup(["instructions", "--write", "nope", file]), 1);
+});
+
 test("setup extension reports the exact folder and manifest for the browser chooser", async (context) => {
   const log = context.mock.method(console, "log", () => {});
   assert.equal(await runSetup(["extension", "--browser", "chrome", "--json"]), 0);
@@ -442,6 +457,7 @@ test("doctor reports bridge and extension version mismatches independently of co
   assert.equal(report().extension_version, VERSION);
   assert.equal(report().client_restart_required, true);
   assert.equal(report().extension_version_mismatch, false);
+  assert.ok(report().next_actions.some((action) => /Restart your MCP client/.test(action)));
 
   log.mock.resetCalls();
   assert.equal(await runSetup(["doctor"]), 0);
@@ -452,6 +468,7 @@ test("doctor reports bridge and extension version mismatches independently of co
   assert.equal(await runSetup(["doctor", "--json"]), 0);
   assert.equal(report().client_restart_required, false);
   assert.equal(report().extension_version_mismatch, true);
+  assert.ok(report().next_actions.some((action) => /Reload Korsan MCP Bridge/.test(action)));
 
   log.mock.resetCalls();
   assert.equal(await runSetup(["doctor"]), 0);
@@ -464,6 +481,8 @@ test("doctor reports bridge and extension version mismatches independently of co
   assert.equal(report().extension_version, null);
   assert.equal(report().client_restart_required, false);
   assert.equal(report().extension_version_mismatch, false);
+  assert.ok(report().next_actions.some((action) => /setup extension --install/.test(action)));
+  assert.ok(report().next_actions.some((action) => /Start KorsanMCP/.test(action)));
   assert.equal(await runSetup(["doctor"]), 1);
   assert.match(error.mock.calls.at(-1).arguments[0], /Bridge unavailable/);
 });

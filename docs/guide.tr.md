@@ -10,6 +10,10 @@
 - **Google AI Mode** — güncel, kaynaklı cevaplar ve görsel işleri.
 - **Brave Leo (Ask Brave)** — takip sorulu kaynaklı cevaplar, tur başına bir görsel ve derin araştırma.
 
+> **Özet** — Aşağıdan kurun, tarayıcıyı açık tutun; MCP istemciniz `korsan_prompt` (Claude/Qwen plan ve kod), `korsan_web` (kaynaklı güncel cevaplar; Brave Leo için `provider: "brave"`), `korsan_search` (ham Brave sonuçları), `korsan_agent` (Hark görevleri) ve PC dosya araçlarını kazanır. MCP istemcisi yoksa her araç kabuktan da çalışır: `korsan-mcp call korsan_web '{"prompt":"…"}'`. Doğrulama: `korsan-mcp setup doctor --json`.
+>
+> Daha fazlası: [Örnekler](examples.md) · [Ajan playbook'ları](AGENT_PLAYBOOKS.md) · [Sorun giderme](troubleshooting.md) · [SSS](faq.md) · [Güven modeli](trust-model.md) · [Araç referansı](../TOOLS.md)
+
 ## Gereksinimler
 
 - Node 20+ (`node -v`)

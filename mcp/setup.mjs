@@ -372,13 +372,66 @@ function printBrowserAction(browser, plan, action, pending = false) {
   }
 }
 
-async function doctor(json) {
+function doctorNextActions(report, health) {
+  const actions = [];
+  if (!health) {
+    actions.push("Start KorsanMCP from your MCP client so it listens on ws://" + HOST + ":" + PORT + "/extension (check the configured port if a client already runs).");
+    actions.push("korsan-mcp setup extension --install");
+    return actions;
+  }
+  if (!health.extension) {
+    actions.push("korsan-mcp setup extension --install");
+  }
+  if (report.extension_version_mismatch) {
+    actions.push("Reload Korsan MCP Bridge in the connected browser (chrome://extensions -> Reload), or run: korsan-mcp setup extension --install");
+  }
+  if (report.client_restart_required) {
+    actions.push("Restart your MCP client session so it launches the installed server version, then run korsan_status");
+  }
+  return actions;
+}
+
+function compareVersions(left, right) {
+  const parse = (value) => String(value || "").replace(/^v/, "").split(".").map((part) => Number.parseInt(part, 10) || 0);
+  const a = parse(left);
+  const b = parse(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    if ((a[index] || 0) !== (b[index] || 0)) return (a[index] || 0) > (b[index] || 0) ? 1 : -1;
+  }
+  return 0;
+}
+
+async function checkForUpdates() {
+  try {
+    const response = await fetch("https://api.github.com/repos/KorsanProject/KorsanMCP/releases/latest", {
+      headers: { accept: "application/vnd.github+json", "user-agent": "korsan-mcp-doctor" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return { ok: false, error: "GitHub latest-release check returned HTTP " + response.status };
+    const release = await response.json();
+    const latest = String(release.tag_name || "").replace(/^v/, "");
+    if (!latest) return { ok: false, error: "GitHub latest release had no tag_name" };
+    return {
+      ok: true,
+      latest_version: latest,
+      update_available: compareVersions(latest, VERSION) > 0,
+      release_url: release.html_url || null,
+      upgrade_hint: "Re-run the installer (docs/INSTALL.md) or update this checkout, then restart your MCP client and reload the extension.",
+    };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+async function doctor(json, { bundle = false, checkUpdates = false } = {}) {
   const address = "http://" + HOST + ":" + PORT + "/health";
   const health = await readBridgeHealth();
   const extensionPath = health?.extensionFamily === "firefox"
     ? path.join(path.dirname(EXTENSION), "extension-firefox")
     : EXTENSION;
   const versions = versionReport(health);
+  const nextActions = doctorNextActions(versions, health);
+  const update = checkUpdates ? await checkForUpdates() : null;
   if (json) {
     const report = {
       bridge_address: address,
@@ -388,6 +441,9 @@ async function doctor(json) {
       extension_family: health?.extensionFamily ?? null,
       server_path: SERVER,
       extension_path: extensionPath,
+      next_actions: nextActions,
+      ...(update ? { update } : {}),
+      ...(bundle ? await doctorBundle() : {}),
     };
     console.log(JSON.stringify(report, null, 2));
     return report.extension_connected ? 0 : 1;
@@ -396,6 +452,12 @@ async function doctor(json) {
   console.log("Server " + SERVER);
   console.log("Extension " + extensionPath);
   printVersions(versions, health);
+  if (update) {
+    console.log(update.ok
+      ? "Latest release " + update.latest_version + (update.update_available ? " is available (installed " + VERSION + "). " + update.upgrade_hint : " — you are up to date.")
+      : "Update check failed: " + update.error);
+  }
+  for (const action of nextActions) console.log("Next: " + action);
   if (!health) {
     console.error("Bridge unavailable at " + address + ". Start KorsanMCP from an MCP client and check the configured port.");
     return 1;
@@ -405,6 +467,66 @@ async function doctor(json) {
     return 1;
   }
   console.log("Bridge running and browser extension connected at " + HOST + ":" + PORT);
+  return 0;
+}
+
+async function doctorBundle() {
+  const home = process.env.KORSAN_MCP_HOME ? path.resolve(process.env.KORSAN_MCP_HOME) : path.join(os.homedir(), ".korsan-mcp");
+  let threadCount = null;
+  try {
+    const threads = JSON.parse(await readFile(path.join(home, "threads.json"), "utf8"));
+    threadCount = threads && typeof threads === "object" ? Object.keys(threads).length : null;
+  } catch {
+    threadCount = null;
+  }
+  return {
+    platform: process.platform + "/" + process.arch,
+    node_version: process.version,
+    korsan_home: home,
+    thread_count: threadCount,
+    port: PORT,
+    host: HOST,
+  };
+}
+
+const INSTRUCTION_TARGETS = {
+  "claude-code": { label: "Claude Code", file: "CLAUDE.md" },
+  codex: { label: "Codex", file: "AGENTS.md" },
+  opencode: { label: "OpenCode", file: "AGENTS.md" },
+  cursor: { label: "Cursor", file: path.join(".cursor", "rules", "korsan-mcp.mdc") },
+  copilot: { label: "GitHub Copilot", file: path.join(".github", "muse-instructions.md") },
+  windsurf: { label: "Windsurf", file: path.join(".windsurf", "rules", "korsan-mcp.md") },
+  gemini: { label: "Gemini CLI", file: "GEMINI.md" },
+};
+
+async function writeInstructions(clientId, targetArg) {
+  const target = INSTRUCTION_TARGETS[clientId];
+  if (!target) {
+    throw new Error("Client '" + clientId + "' has no instruction-file target. Run: korsan-mcp setup instructions --list");
+  }
+  const file = targetArg ? path.resolve(targetArg) : path.resolve(target.file);
+  const block = "<!-- korsan-mcp:start -->\n" + CLIENT_INSTRUCTIONS + "\n<!-- korsan-mcp:end -->\n";
+  let existing = "";
+  try {
+    existing = await readFile(file, "utf8");
+  } catch {
+    existing = "";
+  }
+  const startMarker = "<!-- korsan-mcp:start -->";
+  const endMarker = "<!-- korsan-mcp:end -->";
+  let updated;
+  if (existing.includes(startMarker)) {
+    const start = existing.indexOf(startMarker);
+    const end = existing.indexOf(endMarker);
+    updated = end >= start && end >= 0
+      ? existing.slice(0, start) + block + existing.slice(end + endMarker.length).replace(/^\n/, "")
+      : existing.trimEnd() + "\n\n" + block;
+  } else {
+    updated = existing ? existing.trimEnd() + "\n\n" + block : block;
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, updated, "utf8");
+  console.log("Wrote KorsanMCP instructions to " + file);
   return 0;
 }
 
@@ -494,14 +616,15 @@ export async function runSetup(args) {
         "       korsan-mcp setup quick --json [--browser NAME] [--browser-path FILE]",
         "       korsan-mcp setup extension [--install | --open | --json] [--current] [--browser NAME] [--browser-path FILE]",
         "       korsan-mcp setup extension --list",
-        "       korsan-mcp setup instructions",
-        "       korsan-mcp setup doctor [--json]",
+        "       korsan-mcp setup instructions [--list | --write CLIENT [FILE]]",
+        "       korsan-mcp setup doctor [--json] [--bundle] [--check-updates]",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
         "Use setup quick to configure the client and set up the extension in the open browser.",
         "Use setup extension --install to load only the extension in the open browser.",
         "Use setup extension --json --current to get its browser page and selection path.",
-        "Use setup instructions to print a Markdown block for your client's instruction file.",
+        "Use setup instructions to print the routing Markdown block, or --write to install it into the client's instruction file (marked, idempotent).",
+        "Use korsan-mcp call <tool> [jsonArgs] [--text] to call a tool without an MCP client.",
         "Chromium extension folder: " + EXTENSION,
       ].join("\n"));
       return 0;
@@ -528,12 +651,28 @@ export async function runSetup(args) {
       }
       return await extensionSetup(options.mode, { browser: await selectBrowser(options.browser, options.executable, options.current) });
     }
-    if (name === "doctor" && args.length <= 2 && [undefined, "--json"].includes(option)) {
-      return await doctor(option === "--json");
+    if (name === "doctor" && args.slice(1).every((flag) => ["--json", "--bundle", "--check-updates"].includes(flag))) {
+      const flags = new Set(args.slice(1));
+      return await doctor(flags.has("--json") || flags.has("--bundle"), {
+        bundle: flags.has("--bundle"),
+        checkUpdates: flags.has("--check-updates"),
+      });
     }
-    if (args.length === 1 && name === "instructions") {
-      console.log(CLIENT_INSTRUCTIONS);
-      return 0;
+    if (name === "instructions") {
+      if (args.length === 1) {
+        console.log(CLIENT_INSTRUCTIONS);
+        return 0;
+      }
+      if (option === "--list" && args.length === 2) {
+        for (const [id, target] of Object.entries(INSTRUCTION_TARGETS)) {
+          console.log(id + "\t" + target.label + "\t" + target.file);
+        }
+        return 0;
+      }
+      if (option === "--write" && args.length >= 3 && args.length <= 4) {
+        return await writeInstructions(args[2], args[3]);
+      }
+      throw new Error("Invalid instructions arguments. Run setup --help.");
     }
     if (option === "--write" && args.length <= 3) {
       printConfigResult(await writeClientConfig(name, target));
