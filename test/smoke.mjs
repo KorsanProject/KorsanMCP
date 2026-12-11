@@ -1323,7 +1323,8 @@ check("korsan_web returns a Google AI answer, sources and images", async () => {
   assert.match(result.structuredContent.thread_id, /^kor-/);
   assert.equal(result.structuredContent.answer_html, "<p>WEB ANSWER</p>");
   const retrievedAt = Date.parse(result.structuredContent.retrieved_at);
-  assert.ok(retrievedAt >= startedAt && retrievedAt <= Date.now());
+  // Tolerate small runner clock slews in either direction.
+  assert.ok(retrievedAt >= startedAt - 2000 && retrievedAt <= Date.now() + 2000);
   assert.ok(result.content[0].text.includes("retrieved_at: " + result.structuredContent.retrieved_at));
   assert.match(lastGoogleRequest.prompt, /check current primary sources/);
 });

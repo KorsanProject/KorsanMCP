@@ -3,7 +3,7 @@
   "name": "io.github.KorsanProject/korsan-mcp",
   "title": "KorsanMCP",
   "description": "Local MCP server and browser extension for Claude, Qwen, Hark, Google AI Mode, and Brave Leo through signed-in browser sessions. No API keys.",
-  "version": "2.11.0",
+  "version": "2.11.1",
   "websiteUrl": "https://github.com/KorsanProject/KorsanMCP",
   "repository": {
     "url": "https://github.com/KorsanProject/KorsanMCP",
@@ -20,7 +20,7 @@
     {
       "registryType": "npm",
       "identifier": "korsan-mcp",
-      "version": "2.11.0",
+      "version": "2.11.1",
       "transport": {
         "type": "stdio",
         "command": "npx",

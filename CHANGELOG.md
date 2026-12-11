@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-11
+
+### Fixed
+
+- Smoke test timestamp assertion now tolerates small CI runner clock slews (observed flake on windows-latest).
+
 ## [2.11.0] - 2026-12-11
 
 ### Added
@@ -203,6 +209,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Install/uninstall scripts for Windows, Linux, and macOS.
 - Experimental Firefox build scripts.
 
+[2.11.1]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.1
 [2.11.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.11.0
 [2.10.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.10.0
 [2.9.0]: https://github.com/KorsanProject/KorsanMCP/releases/tag/v2.9.0

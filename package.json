@@ -1,6 +1,6 @@
 {
   "name": "korsan-mcp",
-  "version": "2.11.0",
+  "version": "2.11.1",
   "description": "One MCP server and a browser extension for Chromium and Firefox families, with Claude, Qwen, Hark, Google AI Mode, and Brave Leo.",
   "author": "KorsanProject",
   "repository": {
