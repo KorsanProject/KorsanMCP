@@ -150,17 +150,37 @@ function auditFields(tool, args) {
   return fields;
 }
 
-export function pcWorkspace({ configuredRoot = process.env.KORSAN_PC_ROOT, token = process.env.KORSAN_HTTP_TOKEN } = {}) {
-  const configured = path.resolve(configuredRoot || path.join(os.homedir(), "KorsanMCP", "shared"));
+export function pcWorkspace({ configuredRoot, token = process.env.KORSAN_HTTP_TOKEN, rootProvider = null } = {}) {
+  // Precedence: explicit env/config root, then a client-derived root
+  // (MCP roots via rootProvider), then the home-based default. The
+  // chosen root is resolved once and pinned by rootIdentity below.
+  let configured = configuredRoot ?? process.env.KORSAN_PC_ROOT
+    ? path.resolve(configuredRoot ?? process.env.KORSAN_PC_ROOT)
+    : null;
+  let rootPromise = null;
   let rootIdentity;
 
+  async function chosenRoot() {
+    if (configured) return configured;
+    if (!rootPromise) {
+      rootPromise = (async () => {
+        let derived = null;
+        try { derived = rootProvider ? await rootProvider() : null; } catch { derived = null; }
+        configured = path.resolve(derived || path.join(os.homedir(), "KorsanMCP", "shared"));
+        return configured;
+      })();
+    }
+    return rootPromise;
+  }
+
   async function root() {
-    if (configured === path.parse(configured).root) throw fail("Choose a dedicated shared folder as KORSAN_PC_ROOT.");
-    if (!rootIdentity) await mkdir(configured, { recursive: true, mode: 0o700 });
-    const stat = await lstat(configured);
+    const configuredRootPath = await chosenRoot();
+    if (configuredRootPath === path.parse(configuredRootPath).root) throw fail("Choose a dedicated shared folder (KORSAN_PC_ROOT or a client root).");
+    if (!rootIdentity) await mkdir(configuredRootPath, { recursive: true, mode: 0o700 });
+    const stat = await lstat(configuredRootPath);
     assertPlain(stat);
-    if (!stat.isDirectory()) throw fail("KORSAN_PC_ROOT is not a folder.");
-    const canonical = await realpath(configured);
+    if (!stat.isDirectory()) throw fail("The PC shared folder is not a folder.");
+    const canonical = await realpath(configuredRootPath);
     if (rootIdentity && (canonical !== rootIdentity.canonical || !sameFile(stat, rootIdentity.stat))) {
       throw fail("The shared folder changed. Restart KorsanMCP.");
     }

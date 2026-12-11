@@ -39,6 +39,38 @@ test("error hints localize to Turkish with KORSAN_LANG=tr and fall back to Engli
   }
 });
 
+test("PC workspace derives its root from the client roots provider, explicit config wins", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "korsan-pc-roots-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const previousEnv = process.env.KORSAN_PC_ROOT;
+  delete process.env.KORSAN_PC_ROOT;
+  context.after(() => {
+    if (previousEnv === undefined) delete process.env.KORSAN_PC_ROOT;
+    else process.env.KORSAN_PC_ROOT = previousEnv;
+  });
+
+  const derived = path.join(directory, "workspace", ".korsan-shared");
+  let providerCalls = 0;
+  const derivedWorkspace = pcWorkspace({
+    rootProvider: async () => { providerCalls += 1; return derived; },
+  });
+  const derivedPc = pcFileTools(derivedWorkspace).handlers;
+  await derivedPc.pc_write_file({ path: "from-roots.txt", content: "root-derived" });
+  assert.equal(await readFile(path.join(derived, "from-roots.txt"), "utf8"), "root-derived");
+  const listed = (await derivedPc.pc_list_files({})).structuredContent.entries.map(entry => entry.name);
+  assert.ok(listed.includes("from-roots.txt"));
+  assert.equal(providerCalls, 1);
+
+  const explicit = path.join(directory, "explicit");
+  const explicitWorkspace = pcWorkspace({
+    configuredRoot: explicit,
+    rootProvider: async () => { throw new Error("provider must not be called"); },
+  });
+  const explicitPc = pcFileTools(explicitWorkspace).handlers;
+  await explicitPc.pc_write_file({ path: "explicit.txt", content: "explicit" });
+  assert.equal(await readFile(path.join(explicit, "explicit.txt"), "utf8"), "explicit");
+});
+
 test("PC file tools scope reads and writes, bound text, move and recover trashed files", async (context) => {
   const { directory, root, workspace } = await fixture(context);
   const { handlers: pc } = pcFileTools(workspace);

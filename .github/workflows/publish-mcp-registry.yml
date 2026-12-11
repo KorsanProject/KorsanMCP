@@ -35,13 +35,23 @@ jobs:
           /tmp/mcp-publisher --version || true
       - name: Prepare publishable server.json
         run: |
-          # The npm package is published separately (see docs/npm-publish.md);
-          # until it exists, publish a source-only entry. The description is
-          # pinned to the <=100 character registry limit for older tags.
-          jq '
-            del(.packages)
-            | .description = "MCP server for Claude, Qwen, Hark, Google AI, and Brave Leo via your signed-in browser."
-          ' server.json > /tmp/publish.json
+          # The npm package is published separately (see docs/npm-publish.md).
+          # While it does not exist yet, publish a source-only entry; once
+          # `npm publish` has happened, the registry entry keeps its
+          # packages block so clients can install via npx. The description
+          # is pinned to the <=100 character registry limit for older tags.
+          version=$(jq -r .version server.json)
+          if npm view "korsan-mcp@${version}" version >/dev/null 2>&1; then
+            echo "npm package korsan-mcp@${version} found; keeping packages block."
+            jq '.description = "MCP server for Claude, Qwen, Hark, Google AI, and Brave Leo via your signed-in browser."' \
+              server.json > /tmp/publish.json
+          else
+            echo "npm package korsan-mcp@${version} not published yet; source-only entry."
+            jq '
+              del(.packages)
+              | .description = "MCP server for Claude, Qwen, Hark, Google AI, and Brave Leo via your signed-in browser."
+            ' server.json > /tmp/publish.json
+          fi
           cat /tmp/publish.json
       - name: Log in with GitHub OIDC and publish
         run: |

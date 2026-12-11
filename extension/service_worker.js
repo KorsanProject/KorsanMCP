@@ -9,6 +9,7 @@ if (typeof importScripts === "function") {
     "engines/googleai.js",
     "engines/brave.js",
     "engines/hark.js",
+    "update-check.js",
     "bridge.js",
   );
 }
@@ -23,6 +24,7 @@ async function boot() {
     // Alarms are best effort; the bridge reconnects on its own too.
   }
   self.KorsanBridge.connect().catch(() => {});
+  try { self.KorsanUpdateCheck?.ensureDailyCheck().catch(() => {}); } catch { /* daily check is best effort */ }
 }
 
 korsanBrowser.runtime.onInstalled.addListener(() => { boot(); });

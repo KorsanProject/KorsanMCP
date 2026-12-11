@@ -164,12 +164,15 @@
         scheduleReconnect();
         finish();
       };
-      ws.addEventListener("open", () => {
+      ws.addEventListener("open", async () => {
         if (socket !== ws) return;
         retryCount = 0;
         lastError = null;
         setBadge("ok");
         const manifest = korsanBrowser.runtime.getManifest();
+        let updateCheck = null;
+        try { updateCheck = root.KorsanUpdateCheck?.peek ? await root.KorsanUpdateCheck.peek() : null; } catch { /* hello stays minimal on failure */ }
+        if (socket !== ws) return;
         send(ws, {
           t: "hello",
           name: NAME,
@@ -180,6 +183,7 @@
           version: manifest.version,
           family: manifest.browser_specific_settings?.gecko ? "firefox" : "chromium",
           providers: Object.keys(ENGINES),
+          updateCheck,
         });
         if (heartbeat) clearInterval(heartbeat);
         heartbeat = setInterval(() => send(ws, { t: "ping" }), 20000);

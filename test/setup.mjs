@@ -491,6 +491,34 @@ test("doctor reports bridge and extension version mismatches independently of co
   assert.match(error.mock.calls.at(-1).arguments[0], /Bridge unavailable/);
 });
 
+test("repair with --no-update reports a healthy install without touching the browser", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  const error = context.mock.method(console, "error", () => {});
+  let health = { serverVersion: VERSION, extension: true, extensionFamily: "chromium", extensionVersion: VERSION };
+  mockBridgeHealth(context, () => health);
+
+  assert.equal(await runSetup(["repair", "--json", "--no-update"]), 0);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.steps.map((step) => step.name + ":" + step.status), [
+    "doctor:healthy",
+    "update:skipped",
+    "extension:already-connected",
+  ]);
+  assert.equal(report.after.extension_connected, true);
+  assert.equal(report.after.extension_version_mismatch, false);
+
+  health = { ...health, extensionVersion: "0.0.1" };
+  log.mock.resetCalls();
+  assert.equal(await runSetup(["repair", "--json", "--no-update", "--browser", "missing-browser"]), 1);
+  const mismatch = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.steps[0].status, "issues-found");
+  assert.equal(mismatch.after.extension_version_mismatch, true);
+  assert.ok(mismatch.next_actions.some((action) => /Reload Korsan MCP Bridge/.test(action)));
+  void error;
+});
+
 test("setup merges a client config, backs up the original, and is idempotent", async (context) => {
   const file = await configFile(context, "profile with spaces.json");
   const original = {
@@ -649,6 +677,22 @@ test("setup update --check reports the latest release from a mock GitHub API", a
   assert.ok(["git", "unknown", "app", "npm"].includes(report.mode));
   assert.equal(report.latestVersion, "9.9.9");
   assert.equal(report.updateAvailable, true);
+  assert.equal(report.updated, false);
+});
+
+test("setup update --auto accepts the flag and reports an up-to-date install", async (context) => {
+  const log = context.mock.method(console, "log", () => {});
+  const base = await mockReleaseServer(context, { tag: "v" + VERSION, tarballBuffer: Buffer.from("unused") });
+  const previous = process.env.KORSAN_UPDATE_BASE_URL;
+  process.env.KORSAN_UPDATE_BASE_URL = base;
+  context.after(() => {
+    if (previous === undefined) delete process.env.KORSAN_UPDATE_BASE_URL;
+    else process.env.KORSAN_UPDATE_BASE_URL = previous;
+  });
+  assert.equal(await runSetup(["update", "--auto", "--json"]), 0);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.latestVersion, VERSION);
+  assert.equal(report.updateAvailable, false);
   assert.equal(report.updated, false);
 });
 

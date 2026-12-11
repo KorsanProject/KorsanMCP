@@ -422,17 +422,21 @@ async function checkForUpdates() {
   };
 }
 
-async function runUpdate({ checkOnly = false, toTag = null, json = false } = {}) {
+async function runUpdate({ checkOnly = false, toTag = null, json = false, onReport = null, auto = false } = {}) {
   const baseUrl = process.env.KORSAN_UPDATE_BASE_URL || undefined;
   const modeInfo = detectInstallMode(SERVER);
-  const say = (line) => { if (!json) console.log(line); };
+  const say = (line) => { if (!json && !onReport) console.log(line); };
+  const emit = (report, text, isError = false) => {
+    if (onReport) { onReport(report); return; }
+    if (json) console.log(JSON.stringify(report, null, 2));
+    else if (text) (isError ? console.error : console.log)(text);
+  };
   let release;
   try {
     release = toTag ? await fetchReleaseByTag(toTag, baseUrl) : await fetchLatestRelease(baseUrl);
   } catch (err) {
     const report = { mode: modeInfo.mode, currentVersion: VERSION, error: String((err && err.message) || err) };
-    if (json) console.log(JSON.stringify(report, null, 2));
-    else console.error("Update check failed: " + report.error);
+    emit(report, "Update check failed: " + report.error, true);
     return 1;
   }
   const report = {
@@ -445,8 +449,7 @@ async function runUpdate({ checkOnly = false, toTag = null, json = false } = {})
     updated: false,
   };
   if (checkOnly || !report.updateAvailable) {
-    if (json) console.log(JSON.stringify(report, null, 2));
-    else say("Installed " + VERSION + " (" + modeInfo.mode + "). Latest release: " + (release.version || "unknown") + (report.updateAvailable ? " — run `korsan-mcp setup update` to install it." : " — you are up to date."));
+    emit(report, "Installed " + VERSION + " (" + modeInfo.mode + "). Latest release: " + (release.version || "unknown") + (report.updateAvailable ? " — run `korsan-mcp setup update` to install it." : " — you are up to date."));
     return 0;
   }
   try {
@@ -462,35 +465,38 @@ async function runUpdate({ checkOnly = false, toTag = null, json = false } = {})
       report.updated = true;
     } else if (modeInfo.mode === "npm") {
       report.manualAction = "npm update -g korsan-mcp (or reinstall the latest from npm), then restart your MCP client session.";
-      if (json) console.log(JSON.stringify(report, null, 2));
-      else say(report.manualAction);
+      emit(report, report.manualAction);
       return 0;
     } else {
       report.manualAction = "This install location is not auto-updatable (no git checkout, npm package, or installer app dir detected). Reinstall with scripts/install.ps1 or scripts/install.sh from INSTALL.md, then updates run through this command.";
-      if (json) console.log(JSON.stringify(report, null, 2));
-      else say(report.manualAction);
+      emit(report, report.manualAction);
       return 1;
     }
   } catch (err) {
     report.error = String((err && err.message) || err);
-    if (json) console.log(JSON.stringify(report, null, 2));
-    else console.error("Update failed: " + report.error);
+    emit(report, "Update failed: " + report.error, true);
     return 1;
   }
   // Best-effort extension reload so the browser picks up new engine code
   // without creating a duplicate instance (same-path reload in place).
-  try {
-    const selection = browserSelection();
-    const setup = await runBrowserSetup(selection, "install");
-    report.extensionReload = setup?.status ?? null;
-  } catch {
-    report.extensionReload = "failed";
+  // Auto mode (scheduled/startup runs) never drives the browser UI: the
+  // reload is deferred and doctor reports the version mismatch until the
+  // next `setup repair` or manual extension reload.
+  if (auto) {
+    report.extensionReload = "deferred";
+  } else {
+    try {
+      const selection = browserSelection();
+      const setup = await runBrowserSetup(selection, "install");
+      report.extensionReload = setup?.status ?? null;
+    } catch {
+      report.extensionReload = "failed";
+    }
   }
   const health = await probeHealth(600, { fresh: true });
   report.clientRestartRequired = Boolean(health && health.serverVersion !== report.installedVersion);
-  if (json) {
-    console.log(JSON.stringify(report, null, 2));
-  } else {
+  emit(report, null);
+  if (!onReport && !json) {
     say("Updated to " + report.installedVersion + (report.backupPath ? " (previous version backed up at " + report.backupPath + ")" : "") + ".");
     if (report.extensionReload && report.extensionReload !== "failed") say("Extension reload: " + report.extensionReload + ".");
     else say("Reload the extension manually: korsan-mcp setup extension --install");
@@ -499,28 +505,33 @@ async function runUpdate({ checkOnly = false, toTag = null, json = false } = {})
   return report.updated ? 0 : 1;
 }
 
-async function doctor(json, { bundle = false, checkUpdates = false } = {}) {
+async function collectDoctorReport({ bundle = false, checkUpdates = false, fresh = false } = {}) {
   const address = "http://" + HOST + ":" + PORT + "/health";
-  const health = await probeHealth(600);
+  const health = await probeHealth(600, { fresh });
   const extensionPath = health?.extensionFamily === "firefox"
     ? path.join(path.dirname(EXTENSION), "extension-firefox")
     : EXTENSION;
   const versions = versionReport(health);
   const nextActions = doctorNextActions(versions, health);
   const update = checkUpdates ? await checkForUpdates() : null;
+  const report = {
+    bridge_address: address,
+    bridge_running: Boolean(health),
+    extension_connected: health?.extension === true,
+    ...versions,
+    extension_family: health?.extensionFamily ?? null,
+    server_path: SERVER,
+    extension_path: extensionPath,
+    next_actions: nextActions,
+    ...(update ? { update } : {}),
+    ...(bundle ? await doctorBundle() : {}),
+  };
+  return { report, health, versions, nextActions, update, extensionPath, address };
+}
+
+async function doctor(json, { bundle = false, checkUpdates = false } = {}) {
+  const { report, health, versions, nextActions, update, extensionPath, address } = await collectDoctorReport({ bundle, checkUpdates });
   if (json) {
-    const report = {
-      bridge_address: address,
-      bridge_running: Boolean(health),
-      extension_connected: health?.extension === true,
-      ...versions,
-      extension_family: health?.extensionFamily ?? null,
-      server_path: SERVER,
-      extension_path: extensionPath,
-      next_actions: nextActions,
-      ...(update ? { update } : {}),
-      ...(bundle ? await doctorBundle() : {}),
-    };
     console.log(JSON.stringify(report, null, 2));
     return report.extension_connected ? 0 : 1;
   }
@@ -544,6 +555,84 @@ async function doctor(json, { bundle = false, checkUpdates = false } = {}) {
   }
   console.log("Bridge running and browser extension connected at " + HOST + ":" + PORT);
   return 0;
+}
+
+// One-shot fix-up: doctor snapshot -> update (unless --no-update) ->
+// extension install/reload when needed -> final doctor snapshot. The
+// update step already reloads the extension after a successful install;
+// when nothing updated, repair runs the same browser setup itself. It
+// only ever uses the existing setup paths, so a healthy install is a
+// fast no-op (health probes + an update check).
+async function repair({ json = false, skipUpdate = false, browserOptions = {} } = {}) {
+  const steps = [];
+  const before = (await collectDoctorReport({ fresh: true })).report;
+  steps.push({ name: "doctor", status: before.extension_connected && !before.extension_version_mismatch ? "healthy" : "issues-found" });
+
+  let updateReport = null;
+  let updated = false;
+  if (skipUpdate) {
+    steps.push({ name: "update", status: "skipped" });
+  } else {
+    let code = 1;
+    try {
+      code = await runUpdate({ onReport: (report) => { updateReport = report; } });
+    } catch (err) {
+      updateReport = { error: String((err && err.message) || err) };
+    }
+    updated = Boolean(updateReport?.updated);
+    steps.push({
+      name: "update",
+      status: updateReport?.updated ? "updated"
+        : updateReport?.manualAction ? "manual-upgrade-required"
+        : updateReport?.error ? "failed"
+        : "up-to-date",
+      ...(updateReport?.manualAction ? { manual_action: updateReport.manualAction } : {}),
+      ...(updateReport?.error ? { error: updateReport.error } : {}),
+      ...(code !== 0 && !updateReport?.error && !updateReport?.manualAction ? { code } : {}),
+    });
+  }
+
+  const nowHealth = await probeHealth(400, { fresh: true });
+  const extensionHealthy = nowHealth?.extension === true
+    && nowHealth.extensionVersion === VERSION
+    && !updated;
+  if (updated) {
+    steps.push({ name: "extension", status: updateReport?.extensionReload && updateReport.extensionReload !== "failed" ? "reloaded-by-update" : "needs-manual-reload" });
+  } else if (extensionHealthy) {
+    steps.push({ name: "extension", status: "already-connected" });
+  } else {
+    try {
+      const selection = browserSelection(browserOptions.browser, browserOptions.executable);
+      const setup = await runBrowserSetup(selection, "install");
+      steps.push({ name: "extension", status: setup?.status ?? "unknown", ...(setup?.browser ? { browser: setup.browser.id ?? setup.browser.name ?? null } : {}) });
+      if (setup?.plan && LOADED_BROWSER_STATUSES.includes(setup.status)) {
+        await readSetupHealth(setup.plan, true);
+      }
+    } catch (err) {
+      steps.push({ name: "extension", status: "failed", error: String((err && err.message) || err) });
+    }
+  }
+
+  const after = (await collectDoctorReport({ fresh: true })).report;
+  const ok = Boolean(after.extension_connected && !after.extension_version_mismatch);
+  const report = {
+    ok,
+    steps,
+    before,
+    update: updateReport,
+    after,
+    next_actions: after.next_actions,
+    ...(after.client_restart_required ? { client_restart_required: true } : {}),
+  };
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    for (const step of steps) console.log("Repair step " + step.name + ": " + step.status + (step.error ? " (" + step.error + ")" : ""));
+    if (updateReport?.manualAction) console.log("Next: " + updateReport.manualAction);
+    for (const action of after.next_actions) console.log("Next: " + action);
+    console.log(ok ? "Repair complete: bridge running and extension connected." : "Repair finished but something still needs attention (see Next lines above).");
+  }
+  return ok ? 0 : 1;
 }
 
 async function doctorBundle() {
@@ -703,13 +792,16 @@ async function runSetupInner(args) {
         "       korsan-mcp setup extension --list",
         "       korsan-mcp setup instructions [--list | --write CLIENT [FILE]]",
         "       korsan-mcp setup doctor [--json] [--bundle] [--check-updates]",
-        "       korsan-mcp setup update [--check] [--json] [--to TAG]",
+        "       korsan-mcp setup repair [--json] [--no-update] [--browser NAME] [--browser-path FILE]",
+        "       korsan-mcp setup update [--check] [--json] [--to TAG] [--auto]",
         "",
         "Print the local MCP configuration or merge it into a JSON config with --write.",
         "Use setup quick to configure the client and set up the extension in the open browser.",
         "Use setup extension --install to load only the extension in the open browser.",
         "Use setup extension --json --current to get its browser page and selection path.",
         "Use setup instructions to print the routing Markdown block, or --write to install it into the client's instruction file (marked, idempotent).",
+        "Use setup repair to run doctor, update, and extension reload in one pass (add --no-update to skip the update step).",
+        "Use setup update --auto for unattended runs (scheduler/startup): applies available updates without driving the browser UI; set KORSAN_AUTO_UPDATE=1 to auto-apply from the daily startup check.",
         "Use korsan-mcp call <tool> [jsonArgs] [--text] to call a tool without an MCP client.",
         "Chromium extension folder: " + EXTENSION,
       ].join("\n"));
@@ -755,11 +847,20 @@ async function runSetupInner(args) {
         if (flags[index] === "--to") {
           toTag = flags[index + 1] || null;
           index += 1;
-        } else if (flags[index] !== "--check" && flags[index] !== "--json") {
+        } else if (flags[index] !== "--check" && flags[index] !== "--json" && flags[index] !== "--auto") {
           throw new Error("Unknown update option: " + flags[index]);
         }
       }
-      return await runUpdate({ checkOnly: flags.includes("--check"), toTag, json: flags.includes("--json") });
+      return await runUpdate({ checkOnly: flags.includes("--check"), toTag, json: flags.includes("--json"), auto: flags.includes("--auto") });
+    }
+    if (name === "repair") {
+      const flags = args.slice(1);
+      const rest = flags.filter((flag) => flag !== "--json" && flag !== "--no-update");
+      return await repair({
+        json: flags.includes("--json"),
+        skipUpdate: flags.includes("--no-update"),
+        browserOptions: parseBrowserOptions(rest),
+      });
     }
     if (name === "doctor" && args.slice(1).every((flag) => ["--json", "--bundle", "--check-updates"].includes(flag))) {
       const flags = new Set(args.slice(1));

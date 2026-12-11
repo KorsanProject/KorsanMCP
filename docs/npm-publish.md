@@ -15,7 +15,7 @@ KorsanMCP is currently distributed via the installers in INSTALL.md. This page p
 3. `npm publish --dry-run` — verify the tarball contains `mcp/`, `shared/`, `extension/`, `bin/`, `scripts/`, `test/`, docs and **no** local artifacts (`.env`, threads, caches).
 4. Install from the tarball in a clean folder and run `npx korsan-mcp setup doctor --json` as a smoke test.
 5. `npm publish`, then create the matching GitHub tag `v<version>` (release workflow attaches extension ZIPs).
-6. Update `server.json` package version (the bump script does this) before submitting to the MCP registry.
+6. Update `server.json` package version (the bump script does this) before submitting to the MCP registry. The registry workflow (`.github/workflows/publish-mcp-registry.yml`) checks `npm view korsan-mcp@<version>` at publish time: while the npm package does not exist it publishes a source-only entry, and once it exists the entry keeps its `packages` block automatically. If you publish to npm after the tag workflow already ran, re-run it manually (`workflow_dispatch` with the tag) so the registry entry gains the npm package.
 
 ## Notes
 

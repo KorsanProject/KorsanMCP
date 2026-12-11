@@ -47,6 +47,7 @@ check("service-worker scope has no duplicate declarations", () => {
     "extension/engines/googleai.js",
     "extension/engines/brave.js",
     "extension/engines/hark.js",
+    "extension/update-check.js",
     "extension/bridge.js",
   ].map(read);
   assert.doesNotThrow(() => new Function(sources.join("\n;\n")));
@@ -137,6 +138,7 @@ check("all five engines load into one extension scope", () => {
     "extension/engines/googleai.js",
     "extension/engines/brave.js",
     "extension/engines/hark.js",
+    "extension/update-check.js",
     "extension/bridge.js",
   ]) {
     vm.runInContext(read(file), sandbox, { filename: file });
@@ -144,6 +146,7 @@ check("all five engines load into one extension scope", () => {
   for (const engine of ["ClaudeEngine", "QwenEngine", "GoogleAiEngine", "BraveEngine", "HarkEngine"]) {
     assert.equal(typeof sandbox[engine].ask, "function", engine + ".ask missing");
   }
+  assert.equal(typeof sandbox.KorsanUpdateCheck?.checkNow, "function", "update check missing");
   assert.equal(typeof sandbox.KorsanBridge.connect, "function");
   assert.equal(typeof sandbox.KorsanBridge.providers, "function");
 });
@@ -794,6 +797,7 @@ const child = spawn(process.execPath, [path.join(root, "mcp", "server.mjs")], {
     KORSAN_HTTP_PORT: String(HTTP_PORT),
     KORSAN_HTTP_TOKEN: HTTP_TOKEN,
     KORSAN_STORE_TRANSCRIPTS: "1",
+    KORSAN_UPDATE_CHECK: "0",
   },
   stdio: ["pipe", "pipe", "pipe"],
 });
@@ -805,6 +809,7 @@ child.stderr.on("data", (chunk) => { stderr += chunk; });
 let nextId = 1;
 const pending = new Map();
 const notifications = [];
+const serverRequests = [];
 let stdoutBuffer = "";
 child.stdout.setEncoding("utf8");
 child.stdout.on("data", (chunk) => {
@@ -817,6 +822,18 @@ child.stdout.on("data", (chunk) => {
     let message;
     try { message = JSON.parse(line); } catch { continue; }
     if (message.method && message.id === undefined) { notifications.push(message); continue; }
+    if (message.method && typeof message.id === "string") {
+      // Server -> client requests (sampling/roots): answer like a client
+      // that declared both capabilities.
+      serverRequests.push(message);
+      const result = message.method === "sampling/createMessage"
+        ? { model: "test-client-model", stopReason: "endTurn", content: { type: "text", text: "VERIFIED BY CLIENT SAMPLING" } }
+        : message.method === "roots/list"
+          ? { roots: [{ uri: pathToFileURL(path.join(home, "client-root")).href, name: "test-root" }] }
+          : undefined;
+      if (result) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\n");
+      continue;
+    }
     const entry = pending.get(message.id);
     if (!entry) continue;
     pending.delete(message.id);
@@ -1116,6 +1133,7 @@ check("bridge finds and forwards to a local leader with an unavailable global pr
 check("MCP handshake announces korsan-mcp", async () => {
   const init = await rpc("initialize", { protocolVersion: "2025-06-18" });
   assert.equal(init.serverInfo.name, "korsan-mcp");
+  assert.deepEqual(init.capabilities.extensions, { "io.modelcontextprotocol/tasks": {} });
   assert.match(init.instructions, /Claude/);
   assert.match(init.instructions, /fallback/i);
   assert.match(init.instructions, /korsan_web.*current facts/);
@@ -1152,6 +1170,139 @@ check("tools/list exposes the merged tool surface", async () => {
   assert.match(web.description, /current facts/);
   assert.match(web.description, /returns text for models that cannot view images/);
   assert.match(web.inputSchema.properties.images.description, /explain in text/);
+  assert.equal(web.annotations.readOnlyHint, true);
+  assert.equal(web.annotations.openWorldHint, true);
+  assert.equal(web.outputSchema.type, "object");
+  assert.equal(web.outputSchema.additionalProperties, true);
+  assert.ok(web.outputSchema.properties.answer);
+  const del = listed.tools.find((item) => item.name === "pc_delete_file");
+  assert.equal(del.annotations?.destructiveHint, true);
+  const readTool = listed.tools.find((item) => item.name === "pc_read_file");
+  assert.equal(readTool.annotations?.readOnlyHint, true);
+  for (const item of listed.tools) {
+    assert.equal(item.outputSchema?.type, "object", item.name + " must declare an outputSchema");
+  }
+});
+
+check("tasks extension returns a handle and completes through polling", async () => {
+  await rpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: { sampling: {}, roots: {} },
+  });
+  const tasksMeta = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } };
+  braveMode = "hang";
+  const created = await rpc("tools/call", {
+    name: "korsan_web",
+    arguments: { prompt: "research this slowly", provider: "brave" },
+    _meta: tasksMeta,
+  });
+  assert.equal(created.resultType, "task");
+  assert.equal(created.status, "working");
+  assert.ok(created.taskId);
+  assert.equal(created.pollIntervalMs, 1000);
+
+  const working = await rpc("tasks/get", { taskId: created.taskId });
+  assert.equal(working.status, "working");
+  await assert.rejects(rpc("tasks/get", { taskId: "missing-task" }), /Unknown task/);
+
+  braveHangResolve({
+    ok: true,
+    answer: "TASK BRAVE ANSWER",
+    citations: [{ title: "Task source", url: "https://example.com/task" }],
+    images: [],
+    followups: [],
+    threadId: "brave-task-1",
+    conversationId: "brave-task-1",
+    elapsedMs: 3,
+  });
+  braveHangResolve = null;
+  let done = null;
+  for (let attempt = 0; attempt < 50 && !done; attempt += 1) {
+    await delay(50);
+    const view = await rpc("tasks/get", { taskId: created.taskId });
+    if (view.status === "completed") done = view;
+  }
+  braveMode = "ok";
+  assert.ok(done, "task should complete after the provider resolves");
+  assert.equal(done.result.structuredContent.answer, "TASK BRAVE ANSWER");
+});
+
+check("tasks cancel stops the provider work and stays cancelled", async () => {
+  const tasksMeta = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } };
+  braveMode = "hang";
+  const created = await rpc("tools/call", {
+    name: "korsan_web",
+    arguments: { prompt: "research this forever", provider: "brave" },
+    _meta: tasksMeta,
+  });
+  assert.equal(created.status, "working");
+  const cancelled = await rpc("tasks/cancel", { taskId: created.taskId });
+  assert.equal(cancelled.status, "cancelled");
+  braveMode = "ok";
+  await delay(150);
+  const after = await rpc("tasks/get", { taskId: created.taskId });
+  assert.equal(after.status, "cancelled");
+  assert.ok(seen.includes("brave.stop"), "cancel should stop the brave provider");
+});
+
+check("extension daily update check records a newer release and badges it", async () => {
+  const sandbox = createEngineSandbox();
+  const store = {};
+  let badgeText = null;
+  let fetches = 0;
+  sandbox.chrome.storage.local.get = async (keys) => {
+    const out = {};
+    for (const key of [].concat(keys)) if (key in store) out[key] = store[key];
+    return out;
+  };
+  sandbox.chrome.storage.local.set = async (items) => { Object.assign(store, items); };
+  sandbox.chrome.action.setBadgeText = async ({ text }) => { badgeText = text; };
+  sandbox.chrome.runtime.getManifest = () => ({ version: VERSION });
+  sandbox.fetch = async () => {
+    fetches += 1;
+    return { ok: true, json: async () => ({ tag_name: "v9.9.9", html_url: "https://example.invalid/release" }) };
+  };
+  vm.runInContext(read("extension/browser-api.js"), sandbox, { filename: "extension/browser-api.js" });
+  vm.runInContext(read("extension/update-check.js"), sandbox, { filename: "extension/update-check.js" });
+  const updateCheck = sandbox.KorsanUpdateCheck;
+  assert.equal(typeof updateCheck?.checkNow, "function");
+  assert.equal(updateCheck.compareVersions("2.14.0", "2.9.0"), 1);
+  assert.equal(updateCheck.compareVersions("v2.14.0", "2.14.0"), 0);
+
+  const result = await updateCheck.checkNow({ force: true });
+  assert.equal(result.latestVersion, "9.9.9");
+  assert.equal(result.updateAvailable, true);
+  assert.equal(store.updateCheck.updateAvailable, true);
+  assert.equal(badgeText, "!");
+
+  const cached = await updateCheck.checkNow();
+  assert.equal(cached.latestVersion, "9.9.9");
+  assert.equal(fetches, 1, "second check within a day must use the cache");
+  assert.deepEqual(await updateCheck.peek(), store.updateCheck);
+});
+
+check("korsan_status surfaces the MCP daily update check state", async () => {
+  fs.writeFileSync(path.join(home, "update-check.json"), JSON.stringify({
+    lastCheckedAt: Date.now(),
+    latestVersion: "9.9.9",
+    updateAvailable: true,
+  }));
+  const result = await tool("korsan_status", {});
+  assert.equal(result.structuredContent.update_check.latest_version, "9.9.9");
+  assert.equal(result.structuredContent.update_check.update_available, true);
+  assert.equal(result.structuredContent.update_check.source, "mcp-daily-check");
+});
+
+check("sampling verification appends the client verdict to korsan_web", async () => {
+  const result = await tool("korsan_web", {
+    prompt: "what is the latest stable release?",
+    provider: "brave",
+    verify_with_client: true,
+  });
+  assert.ok(serverRequests.some((request) => request.method === "sampling/createMessage"));
+  assert.equal(result.structuredContent.client_verification.via, "sampling/createMessage");
+  assert.equal(result.structuredContent.client_verification.text, "VERIFIED BY CLIENT SAMPLING");
+  assert.match(result.content[0].text, /Client verification \(sampling\): VERIFIED BY CLIENT SAMPLING/);
 });
 
 check("PC HTTP requires a token and exposes file tools plus read-only status/search", async () => {

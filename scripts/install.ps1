@@ -39,7 +39,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $AppName = "KorsanMCP"
-$agentRelease = [version]"2.13.0"
+$agentRelease = [version]"3.0.0"
 
 if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA "KorsanMCP" }
 if (-not $BinDir) { $BinDir = Join-Path $InstallDir "bin" }

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,6 +43,7 @@ const log = (message, level = "info") => {
 const bridge = new Bridge({ port: PORT, log });
 let activeProgressToken = null;
 bridge.onProgress = (evt) => {
+  noteTaskProgress(evt);
   if (activeProgressToken === null || activeProgressToken === undefined) return;
   const params = { progressToken: activeProgressToken, progress: Number(evt.progress) || 0 };
   if (evt.total !== null && evt.total !== undefined) params.total = evt.total;
@@ -50,10 +52,100 @@ bridge.onProgress = (evt) => {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params }) + "\n");
   } catch { /* progress is cosmetic */ }
 };
+// Server -> client requests over stdio (sampling, roots). The HTTP
+// transport has no interactive client, so these helpers stay inert there:
+// they check the transport that is currently executing the tool call.
+const clientLink = {
+  capabilities: null,
+  nextId: 0,
+  pending: new Map(),
+  rootsPromise: null,
+};
+let activeTransport = null;
+
+function sendClientRequest(method, params, { timeoutMs = 30000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const id = "korsan-client-" + (++clientLink.nextId);
+    const timer = setTimeout(() => {
+      if (clientLink.pending.delete(id)) reject(new Error("Client did not respond to " + method + " in time."));
+    }, timeoutMs);
+    timer.unref?.();
+    clientLink.pending.set(id, { resolve, reject, timer });
+    try {
+      send({ jsonrpc: "2.0", id, method, params });
+    } catch (err) {
+      clearTimeout(timer);
+      clientLink.pending.delete(id);
+      reject(err);
+    }
+  });
+}
+
+function handleClientResponse(message) {
+  const entry = clientLink.pending.get(message.id);
+  if (!entry) return false;
+  clientLink.pending.delete(message.id);
+  clearTimeout(entry.timer);
+  if (message.error) entry.reject(new Error(String(message.error.message || "Client request failed.")));
+  else entry.resolve(message.result);
+  return true;
+}
+
+function samplingText(content) {
+  if (typeof content === "string") return content.trim();
+  const blocks = Array.isArray(content) ? content : [content];
+  return blocks
+    .map((block) => (typeof block === "string" ? block : block && block.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .join("")
+    .trim();
+}
+
+// Ask the MCP client's own model to check a result. Capability-gated:
+// returns null (silently skipped) when the client declared no sampling
+// capability or the request fails for any reason.
+async function sampleWithClient({ systemPrompt, prompt, maxTokens = 800 } = {}) {
+  if (activeTransport !== STDIO || !clientLink.capabilities?.sampling || typeof clientLink.capabilities.sampling !== "object") return null;
+  try {
+    const result = await sendClientRequest("sampling/createMessage", {
+      messages: [{ role: "user", content: { type: "text", text: String(prompt || "").slice(0, 16000) } }],
+      ...(systemPrompt ? { systemPrompt: String(systemPrompt).slice(0, 4000) } : {}),
+      maxTokens,
+    }, { timeoutMs: 120000 });
+    return samplingText(result?.content) || null;
+  } catch {
+    return null;
+  }
+}
+
+// Without KORSAN_PC_ROOT, derive the PC shared folder from the client's
+// declared roots: <first file root>/.korsan-shared. The dedicated
+// subfolder keeps the shared-folder invariants (no workspace files in
+// .trash/logs, no collisions) while still anchoring it to the workspace
+// the client granted. Resolved once and cached; any failure falls back
+// to the home-based default in pcWorkspace.
+async function resolveClientSharedRoot() {
+  if (activeTransport !== STDIO || !clientLink.capabilities?.roots) return null;
+  if (!clientLink.rootsPromise) {
+    clientLink.rootsPromise = (async () => {
+      const result = await sendClientRequest("roots/list", {}, { timeoutMs: 5000 });
+      const roots = Array.isArray(result?.roots) ? result.roots : [];
+      for (const root of roots) {
+        const uri = root?.uri;
+        if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
+        try {
+          return path.join(fileURLToPath(uri), ".korsan-shared");
+        } catch { /* try the next root */ }
+      }
+      return null;
+    })().catch(() => null);
+  }
+  return clientLink.rootsPromise;
+}
+
 const STORE_TRANSCRIPTS = process.env.KORSAN_STORE_TRANSCRIPTS === "1";
 let braveRateFailures = 0;
 let braveCoolDownUntil = 0;
-const workspace = pcWorkspace();
+const workspace = pcWorkspace({ rootProvider: resolveClientSharedRoot });
 const pcFiles = pcFileTools(workspace);
 const pcCommands = pcCommandTools(workspace);
 const pcDesktop = pcDesktopTools(workspace);
@@ -821,15 +913,53 @@ async function runWebRace(args) {
   };
 }
 
+async function withClientVerification(args, result) {
+  const structured = result?.structuredContent;
+  if (!structured?.answer) return result;
+  const sources = (structured.citations || structured.sources || [])
+    .slice(0, 20)
+    .map((item) => (item && (item.url || item.href)) || String(item || ""))
+    .filter(Boolean)
+    .join("\n");
+  const verification = await sampleWithClient({
+    systemPrompt: "You are verifying a web research answer on behalf of the user. Be concise and specific.",
+    prompt: [
+      "Question: " + String(args.prompt || "").slice(0, 2000),
+      "",
+      "Answer to verify:",
+      String(structured.answer).slice(0, 8000),
+      "",
+      "Cited sources:",
+      sources || "(none)",
+      "",
+      "Reply with: VERIFIED or UNVERIFIED up front, then 1-3 short bullets naming any unsupported or wrong claims. If the answer is fine, say so briefly.",
+    ].join("\n"),
+  });
+  if (!verification) return result;
+  const content = Array.isArray(result.content) ? result.content : [];
+  const nextContent = content.map((item, index) => index === 0 && item?.type === "text"
+    ? { ...item, text: String(item.text || "") + "\n\nClient verification (sampling): " + verification }
+    : item);
+  return {
+    ...result,
+    content: nextContent.length ? nextContent : [{ type: "text", text: "Client verification (sampling): " + verification }],
+    structuredContent: { ...structured, client_verification: { via: "sampling/createMessage", text: verification } },
+  };
+}
+
 async function runWeb(args) {
   const requested = args.provider;
   if (requested !== undefined && !["googleai", "brave", "auto", "both", "race"].includes(requested)) {
     throw new ToolError("provider must be googleai, brave, auto, both, or race.", "protocol");
   }
-  if (requested === "both") return runWebBoth(args);
-  if (requested === "race") return runWebRace(args);
-  const explicit = requested === "auto" ? pickAutoWebProvider(args) : requested;
-  return runWebProvider(explicit, args);
+  let result;
+  if (requested === "both") result = await runWebBoth(args);
+  else if (requested === "race") result = await runWebRace(args);
+  else {
+    const explicit = requested === "auto" ? pickAutoWebProvider(args) : requested;
+    result = await runWebProvider(explicit, args);
+  }
+  return args.verify_with_client === true ? withClientVerification(args, result) : result;
 }
 
 const braveSearchCache = new Map();
@@ -1065,6 +1195,21 @@ async function runImage(args) {
   return { content, structuredContent };
 }
 
+function readUpdateCheckState() {
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(korsanHome(), "update-check.json"), "utf8"));
+    if (!state || typeof state !== "object") return null;
+    return {
+      checked_at: typeof state.lastCheckedAt === "number" ? new Date(state.lastCheckedAt).toISOString() : null,
+      latest_version: typeof state.latestVersion === "string" ? state.latestVersion : null,
+      update_available: state.updateAvailable === true,
+      source: "mcp-daily-check",
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function runStatus(args = {}) {
   await ensureBridge().catch(() => {});
   const status = await bridge.describe();
@@ -1107,6 +1252,7 @@ async function runStatus(args = {}) {
     node: process.version,
     server_version: VERSION,
     port: PORT,
+    update_check: readUpdateCheckState(),
   };
   return {
     content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
@@ -1264,6 +1410,7 @@ const TOOLS = [
         prompt: { type: "string", minLength: 3, description: "The web question or what the provider should read, describe, or identify in the attached images." },
         provider: { type: "string", enum: ["googleai", "brave", "auto", "both", "race"], default: "googleai", description: "googleai = Google AI Mode (default). brave = Brave Leo (Ask Brave), with followups/enrichments in the result and deep-research support. auto = Brave for image-source/deep-research questions, Google AI otherwise. both = ask both providers and merge (returns both thread ids; thread_id must be omitted). race = ask both, return the first successful answer (the other keeps running in the background)." },
         verify_citations: { type: "boolean", description: "Brave Leo only. HEAD-check up to 20 cited sources and annotate each citation with alive/httpStatus." },
+        verify_with_client: { type: "boolean", description: "After answering, ask the MCP client's own model (sampling/createMessage) to verify the answer against its sources. Requires the client to declare the sampling capability; silently skipped otherwise. The verdict lands in client_verification." },
         quote: { type: "string", description: "Brave Leo only. Selected text to ask about (contextual explain/search). Pair with query_type." },
         query_type: { type: "string", enum: ["ai_answer", "answer_with_ai_follow_up", "answer_with_ai_elaborate", "normal", "contextual_ask", "contextual_explain", "contextual_search", "infobox_action", "regenerate_answer", "inline_entity", "openai", "board"], description: "Brave Leo only. Brave query type for this turn (for example contextual_explain with quote, or regenerate_answer to redo the last answer)." },
         quote_context: { type: "string", description: "Brave Leo only. Surrounding context for quote." },
@@ -1457,6 +1604,91 @@ function replyError(id, code, message) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
+// Tool annotations (MCP hints for client UX/safety prompts) and loose
+// output schemas. Schemas intentionally allow additional properties so
+// provider result shapes can evolve without breaking strict clients.
+const TOOL_ANNOTATIONS = {
+  korsan_consult: { readOnlyHint: true, openWorldHint: true },
+  korsan_prompt: { openWorldHint: true },
+  korsan_reply: { openWorldHint: true },
+  korsan_web: { readOnlyHint: true, openWorldHint: true },
+  korsan_search: { readOnlyHint: true, openWorldHint: true },
+  korsan_agent: { openWorldHint: true },
+  korsan_image: { readOnlyHint: true, openWorldHint: true },
+  korsan_status: { readOnlyHint: true },
+  korsan_models: { readOnlyHint: true, openWorldHint: true },
+  korsan_unblock: { openWorldHint: true },
+  korsan_stop: {},
+};
+function pcToolAnnotation(name) {
+  if (/^(pc_read|pc_list|pc_search|pc_job_status|pc_screenshot)/.test(name)) return { readOnlyHint: true };
+  if (name === "pc_delete_file") return { destructiveHint: true, idempotentHint: true };
+  if (/^(pc_write_file|pc_append_file|pc_mkdir|pc_move_file)/.test(name)) return { destructiveHint: true };
+  if (/^(pc_run_command|pc_run_background)$/.test(name)) return { destructiveHint: true, openWorldHint: true };
+  if (/^(pc_type_text|pc_mouse|pc_key_press)/.test(name)) return { destructiveHint: true };
+  return {};
+}
+const LOOSE_OUTPUT_SCHEMA = { type: "object", additionalProperties: true };
+const TOOL_OUTPUT_SCHEMAS = {
+  korsan_status: {
+    type: "object",
+    properties: {
+      bridge: { type: "object" },
+      providers: { type: "object" },
+      connected_providers: { type: "array", items: { type: "string" } },
+      threads: { type: "number" },
+      models: { type: "object" },
+      node: { type: "string" },
+      server_version: { type: "string" },
+      port: { type: "number" },
+      update_check: { type: ["object", "null"] },
+    },
+    additionalProperties: true,
+  },
+  korsan_search: {
+    type: "object",
+    properties: {
+      query: { type: "string" },
+      type: { type: "string" },
+      vertical: { type: "string" },
+      results: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { title: { type: "string" }, url: { type: "string" } },
+          additionalProperties: true,
+        },
+      },
+      url: { type: ["string", "null"] },
+      retrieved_at: { type: "string" },
+      elapsed_ms: { type: "number" },
+      cached: { type: "boolean" },
+    },
+    additionalProperties: true,
+  },
+  korsan_web: {
+    type: "object",
+    properties: {
+      answer: { type: "string" },
+      provider: { type: "string" },
+      citations: { type: "array" },
+      sources: { type: "array" },
+      images: { type: "array" },
+      followups: { type: "array" },
+      thread_id: { type: ["string", "null"] },
+      google_thread_id: { type: ["string", "null"] },
+      brave_conversation_id: { type: ["string", "null"] },
+      retrieved_at: { type: "string" },
+    },
+    additionalProperties: true,
+  },
+};
+for (const tool of TOOLS) {
+  const annotations = TOOL_ANNOTATIONS[tool.name] || (tool.name.startsWith("pc_") ? pcToolAnnotation(tool.name) : null);
+  if (annotations) tool.annotations = annotations;
+  tool.outputSchema = TOOL_OUTPUT_SCHEMAS[tool.name] || LOOSE_OUTPUT_SCHEMA;
+}
+
 const STDIO = { tools: TOOLS, handlers: HANDLERS, instructions: CLIENT_INSTRUCTIONS };
 const PC_HTTP = {
   // File tools plus the two read-only web tools (status/search). Ask/prompt
@@ -1477,6 +1709,134 @@ const PROMPTS = [
   { name: "compare_web_providers", description: "Ask Google AI Mode and Brave Leo the same question and compare.", arguments: [{ name: "question", description: "Question to ask both providers", required: true }] },
 ];
 
+// MCP Tasks extension (io.modelcontextprotocol/tasks): when the client
+// declares the extension in its per-request capabilities, long-running
+// provider tools return a task handle immediately and run in the
+// background; the client polls tasks/get for the final tool result.
+// Clients that do not declare it keep the exact old blocking behavior.
+// Tasks are in-memory with a 1h TTL — the server is a local stdio
+// process, so durability across restarts is not promised.
+const TASKS = new Map();
+const TASK_TTL_MS = 60 * 60 * 1000;
+const TASK_POLL_INTERVAL_MS = 1000;
+const TASK_ELIGIBLE_TOOLS = new Set(["korsan_web", "korsan_reply", "korsan_consult", "korsan_prompt", "korsan_agent"]);
+
+function clientWantsTasks(params) {
+  return Boolean(params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.extensions?.["io.modelcontextprotocol/tasks"]);
+}
+
+function taskView(task) {
+  const view = {
+    resultType: "task",
+    taskId: task.taskId,
+    status: task.status,
+    createdAt: task.createdAt,
+    lastUpdatedAt: task.lastUpdatedAt,
+    ttlMs: task.ttlMs,
+    pollIntervalMs: task.pollIntervalMs,
+  };
+  if (task.statusMessage) view.statusMessage = task.statusMessage;
+  if (task.status === "completed") view.result = task.result;
+  if (task.status === "failed") view.error = task.error;
+  if (task.status === "input_required" && task.inputRequests) view.inputRequests = task.inputRequests;
+  return view;
+}
+
+function noteTaskProgress(evt) {
+  if (!evt) return;
+  const message = evt.message ? String(evt.message).slice(0, 300) : null;
+  for (const task of TASKS.values()) {
+    if (task.status !== "working") continue;
+    task.lastUpdatedAt = new Date().toISOString();
+    if (message) task.statusMessage = message;
+  }
+}
+
+function createTask(toolName, args, transport, params) {
+  const now = new Date().toISOString();
+  const task = {
+    taskId: crypto.randomUUID(),
+    toolName,
+    args,
+    status: "working",
+    statusMessage: "The operation is now in progress.",
+    createdAt: now,
+    lastUpdatedAt: now,
+    ttlMs: TASK_TTL_MS,
+    pollIntervalMs: TASK_POLL_INTERVAL_MS,
+    result: null,
+    error: null,
+    inputRequests: null,
+    timer: null,
+    promise: null,
+  };
+  TASKS.set(task.taskId, task);
+  task.timer = setTimeout(() => { TASKS.delete(task.taskId); }, TASK_TTL_MS);
+  task.timer.unref?.();
+  const handler = transport.handlers[toolName];
+  task.promise = (async () => {
+    const previousTransport = activeTransport;
+    const previousToken = activeProgressToken;
+    activeTransport = transport;
+    activeProgressToken = params?._meta?.progressToken ?? null;
+    try {
+      const result = await handler(args);
+      if (task.status === "working") {
+        task.status = "completed";
+        task.result = result;
+        task.statusMessage = null;
+        task.lastUpdatedAt = new Date().toISOString();
+      }
+    } catch (err) {
+      if (task.status === "working") {
+        task.lastUpdatedAt = new Date().toISOString();
+        if (err instanceof ToolError) {
+          // Tool errors are completed tasks carrying an isError result,
+          // exactly like the blocking path; "failed" is for JSON-RPC
+          // level failures of the execution itself.
+          task.status = "completed";
+          task.result = errorResult(err);
+        } else {
+          log("task " + toolName + " failed: " + ((err && err.stack) || err), "error");
+          task.status = "failed";
+          task.error = { code: -32603, message: String((err && err.message) || err) };
+        }
+        task.statusMessage = null;
+      }
+    } finally {
+      activeTransport = previousTransport;
+      activeProgressToken = previousToken;
+    }
+  })();
+  task.promise.catch(() => {});
+  return task;
+}
+
+function cancelTask(task) {
+  if (["completed", "failed", "cancelled"].includes(task.status)) return task;
+  task.status = "cancelled";
+  task.statusMessage = "Cancelled by client.";
+  task.lastUpdatedAt = new Date().toISOString();
+  const requested = task.args?.provider;
+  const targets = task.toolName === "korsan_web" && ["googleai", "brave"].includes(requested)
+    ? [requested]
+    : Object.keys(PROVIDER_INFO);
+  for (const provider of targets) {
+    bridge.rpc(provider, "stop", {}, 10000).catch(() => {});
+  }
+  return task;
+}
+
+function liveTask(taskId) {
+  const task = TASKS.get(taskId);
+  if (!task) return null;
+  if (Date.now() - Date.parse(task.createdAt) > task.ttlMs) {
+    TASKS.delete(taskId);
+    return null;
+  }
+  return task;
+}
+
 function handleCancelledRequest(params) {
   const requestId = params && params.requestId !== undefined ? String(params.requestId) : "?";
   log("client cancelled request " + requestId + "; stopping running provider calls", "warning");
@@ -1491,10 +1851,13 @@ async function handleRequest(message, transport = STDIO) {
   if (method === "initialize") {
     const requested = params?.protocolVersion;
     const protocolVersion = !transport.protocols || transport.protocols.includes(requested) ? requested : undefined;
+    if (isStdio && params?.capabilities && typeof params.capabilities === "object") {
+      clientLink.capabilities = params.capabilities;
+    }
     return reply(id, {
       protocolVersion: protocolVersion || PROTOCOL_VERSION,
       capabilities: isStdio
-        ? { tools: { listChanged: false }, resources: {}, prompts: {}, logging: {} }
+        ? { tools: { listChanged: false }, resources: {}, prompts: {}, logging: {}, extensions: { "io.modelcontextprotocol/tasks": {} } }
         : { tools: { listChanged: false } },
       serverInfo: { name: "korsan-mcp", version: VERSION },
       instructions: transport.instructions,
@@ -1511,14 +1874,31 @@ async function handleRequest(message, transport = STDIO) {
   if (method === "tools/list") {
     return reply(id, { tools: transport.tools });
   }
+  if (method === "tasks/get" || method === "tasks/cancel" || method === "tasks/update") {
+    if (!isStdio) return replyError(id, -32601, "Method not found: " + method);
+    const taskId = String((params && params.taskId) || "");
+    const task = liveTask(taskId);
+    if (!task) return replyError(id, -32602, "Unknown task: " + taskId);
+    if (method === "tasks/get") return reply(id, taskView(task));
+    if (method === "tasks/cancel") return reply(id, taskView(cancelTask(task)));
+    // tasks/update answers inputRequests; this server never enters
+    // input_required (sampling goes through direct server requests),
+    // so the ack is an empty result for any live task.
+    return reply(id, {});
+  }
   if (method === "tools/call") {
     const name = params && params.name;
     const args = (params && params.arguments) || {};
     if (typeof name !== "string" || !Object.hasOwn(transport.handlers, name)) {
       return replyError(id, -32602, "Unknown tool: " + (typeof name === "string" ? name : ""));
     }
+    if (isStdio && TASK_ELIGIBLE_TOOLS.has(name) && clientWantsTasks(params)) {
+      return reply(id, taskView(createTask(name, args, transport, params)));
+    }
     const previousToken = activeProgressToken;
+    const previousTransport = activeTransport;
     activeProgressToken = params?._meta?.progressToken ?? null;
+    activeTransport = transport;
     try {
       try {
         return reply(id, await transport.handlers[name](args));
@@ -1528,6 +1908,7 @@ async function handleRequest(message, transport = STDIO) {
       }
     } finally {
       activeProgressToken = previousToken;
+      activeTransport = previousTransport;
     }
   }
   if (method === "resources/list") {
@@ -1567,24 +1948,46 @@ async function handleRequest(message, transport = STDIO) {
   return replyError(id, -32601, "Method not found: " + method);
 }
 
-// Opt-in (KORSAN_UPDATE_CHECK=1): at most weekly, check GitHub for a newer
-// release and log one warning line. Off by default; never blocks startup.
+// Daily update check, on by default: at most once per 24h, look up the
+// latest GitHub release and log one line when a newer version exists.
+// Never blocks startup. Opt out with KORSAN_UPDATE_CHECK=0.
+// KORSAN_AUTO_UPDATE=1 additionally spawns `setup update --auto`
+// detached so the update applies in the background (git/app installs;
+// the extension reload stays deferred to the next repair/doctor).
+// The last result is persisted to update-check.json and surfaced by
+// korsan_status as update_check.
 async function scheduleOptInUpdateCheck() {
-  if (process.env.KORSAN_UPDATE_CHECK !== "1") return;
+  if (process.env.KORSAN_UPDATE_CHECK === "0") return;
   try {
     const home = korsanHome();
     const stateFile = path.join(home, "update-check.json");
     let state = {};
     try { state = JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { /* first run */ }
-    const WEEK_MS = 7 * 24 * 3600 * 1000;
-    if (state.lastCheckedAt && Date.now() - state.lastCheckedAt < WEEK_MS) return;
+    const DAY_MS = 24 * 3600 * 1000;
+    if (state.lastCheckedAt && Date.now() - state.lastCheckedAt < DAY_MS) return;
     const result = await checkForUpdate(VERSION, process.env.KORSAN_UPDATE_BASE_URL || undefined);
     try {
       fs.mkdirSync(home, { recursive: true });
-      fs.writeFileSync(stateFile, JSON.stringify({ lastCheckedAt: Date.now(), latestVersion: result.ok ? result.latestVersion : null }), "utf8");
+      fs.writeFileSync(stateFile, JSON.stringify({
+        lastCheckedAt: Date.now(),
+        latestVersion: result.ok ? result.latestVersion : null,
+        updateAvailable: result.ok ? result.updateAvailable === true : false,
+      }), "utf8");
     } catch { /* state is best-effort */ }
     if (result.ok && result.updateAvailable) {
-      log("Update available: " + result.latestVersion + " (installed " + VERSION + ") — run: korsan-mcp setup update", "warning");
+      if (process.env.KORSAN_AUTO_UPDATE === "1") {
+        log("Update available: " + result.latestVersion + " (installed " + VERSION + ") — auto-updating in the background", "warning");
+        try {
+          const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "setup", "update", "--auto"], {
+            detached: true,
+            stdio: "ignore",
+          });
+          child.on("error", () => {});
+          child.unref();
+        } catch { /* auto-update is best-effort */ }
+      } else {
+        log("Update available: " + result.latestVersion + " (installed " + VERSION + ") — run: korsan-mcp setup update", "warning");
+      }
     }
   } catch { /* network/timing must never break startup */ }
 }
@@ -1611,8 +2014,11 @@ function startServer() {
       if (!message || typeof message !== "object") return;
       if (message.id === undefined || message.id === null) {
         if (message.method === "notifications/cancelled") handleCancelledRequest(message.params);
+        if (message.method === "notifications/roots/list_changed") clientLink.rootsPromise = null;
         return;
       }
+      // Responses to our own sampling/roots requests arrive here.
+      if (message.method === undefined && handleClientResponse(message)) return;
       handleRequest(message).then(send, (err) => send(replyError(message.id, -32603, String((err && err.message) || err))));
     });
 

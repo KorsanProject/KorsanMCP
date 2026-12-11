@@ -122,6 +122,7 @@ export class Bridge {
       port: this.port,
       extension_connected: Boolean(this.extension),
       extension_id: this.extensionId,
+      extension_update: this.extensionInfo?.updateCheck ?? null,
       duplicate_extension_rejections: this.rejectedDuplicates,
       pending: this.pending.size,
       uptime_ms: Date.now() - this.startedAt,
@@ -233,6 +234,9 @@ export class Bridge {
         duplicateExtensionRejections: this.rejectedDuplicates,
         extensionVersion: this.extensionInfo?.version ?? null,
         extensionFamily: this.extensionInfo?.family ?? null,
+        extensionUpdateAvailable: this.extensionInfo?.updateCheck?.updateAvailable ?? null,
+        extensionLatestVersion: this.extensionInfo?.updateCheck?.latestVersion ?? null,
+        extensionUpdateCheckedAt: this.extensionInfo?.updateCheck?.checkedAt ?? null,
         uptimeMs: Date.now() - this.startedAt,
       });
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -329,9 +333,17 @@ export class Bridge {
         this.pendingExtension = null;
       }
       this.extensionId = helloId || this.extensionId;
+      const uc = message.updateCheck && typeof message.updateCheck === "object" ? message.updateCheck : null;
       this.extensionInfo = {
         version: typeof message.version === "string" ? message.version.slice(0, 64) : null,
         family: ["chromium", "firefox"].includes(message.family) ? message.family : null,
+        updateCheck: uc ? {
+          checkedAt: typeof uc.checkedAt === "number" ? uc.checkedAt : null,
+          currentVersion: typeof uc.currentVersion === "string" ? uc.currentVersion.slice(0, 64) : null,
+          latestVersion: typeof uc.latestVersion === "string" ? uc.latestVersion.slice(0, 64) : null,
+          updateAvailable: uc.updateAvailable === true,
+          url: typeof uc.url === "string" ? uc.url.slice(0, 500) : null,
+        } : null,
       };
       if (firstHello || !isActive) this.log("extension connected");
       return;

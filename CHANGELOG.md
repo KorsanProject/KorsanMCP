@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-11
+
+### Added
+
+- `korsan-mcp setup repair [--json] [--no-update] [--browser NAME]`: one-shot fix-up chaining doctor → update → extension install/reload → doctor, with a per-step report. A healthy install is a fast no-op; `--no-update` skips the update step.
+- MCP Tasks extension (`io.modelcontextprotocol/tasks`): clients that declare it in per-request capabilities get a task handle (`resultType: "task"`) from long-running tools (`korsan_web`, `korsan_reply`, `korsan_consult`, `korsan_prompt`, `korsan_agent`) and poll `tasks/get` (plus `tasks/cancel`) instead of one blocking call. Tasks are in-memory with a 1h TTL; clients that do not declare the extension keep the exact previous blocking behavior.
+- Sampling support: `korsan_web` accepts `verify_with_client: true` to have the MCP client's own model verify the answer against its sources via `sampling/createMessage` (capability-gated, silently skipped otherwise; verdict in `client_verification`).
+- Roots support: without `KORSAN_PC_ROOT`, the PC shared folder derives from the client's declared roots (`<first file root>/.korsan-shared`). An explicit env/config root still wins.
+- Tool annotations (`readOnlyHint`/`destructiveHint`/`openWorldHint`) and output schemas on every tool.
+- MCP Registry publish workflow now keeps the npm `packages` block automatically once `korsan-mcp@<version>` exists on npm (source-only entry until then).
+- Automatic updates: built-in daily update check in both halves — the MCP server checks GitHub at most once per day at startup (opt out with `KORSAN_UPDATE_CHECK=0`; result in `korsan_status.update_check`) and the extension checks daily via a 24h alarm, reporting through the bridge hello/`korsan_status` (`bridge.extension_update`, toolbar badge; opt out with storage `updateCheckDisabled`). `korsan-mcp setup update --auto` applies updates unattended (extension reload deferred, never drives the browser UI), and `KORSAN_AUTO_UPDATE=1` makes the server's daily check spawn it in the background. `scripts/auto-update.ps1` / `scripts/auto-update.sh` additionally register a weekly OS-scheduled run for one or more installs, with optional clean-tree mirror sync.
+
 ## [2.13.0] - 2026-12-11
 
 ### Added
